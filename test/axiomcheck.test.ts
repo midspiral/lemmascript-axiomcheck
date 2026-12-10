@@ -1,0 +1,269 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { checkFile } from "../src/runner.ts";
+
+const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const LSC_BIN = path.resolve(REPO_ROOT, "../LemmaScript/tools/dist/lsc.js");
+const STRING_SPLIT_CODEC = path.resolve(REPO_ROOT, "../string-split-example-lemmascript/src/codec.ts");
+
+function withTempProject(run: (root: string) => void): void {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "axiomcheck-test-")));
+  try {
+    writeFileSync(path.join(root, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true } }));
+    run(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test("#310: catches loneSurrogate() contradiction under default unicode-scalar model", () => {
+  withTempProject(root => {
+    const tsPath = path.join(root, "surrogate.ts");
+    writeFileSync(tsPath, [
+      "//@ backend dafny",
+      "export function loneSurrogate(): string {",
+      "  //@ extern",
+      "  //@ ensures \\result.length === 1 && \\result.charCodeAt(0) === 0xD800",
+      "  return String.fromCharCode(0xD800);",
+      "}",
+      "export function width(s: string): number {",
+      "  //@ verify",
+      "  //@ ensures \\result === 42",
+      "  return loneSurrogate().length + s.length;",
+      "}",
+      "",
+    ].join("\n"));
+
+    const report = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(report.error, undefined);
+    assert.equal(report.ok, false);
+    assert.equal(report.findings.length, 1);
+    assert.equal(report.findings[0].kind, "unsatisfiable-ensures");
+    assert.equal(report.findings[0].axiom.name, "loneSurrogate");
+  });
+});
+
+test("#310: accepts loneSurrogate() under javascript-utf16 model (sound twin)", () => {
+  withTempProject(root => {
+    const tsPath = path.join(root, "surrogate-utf16.ts");
+    writeFileSync(tsPath, [
+      "//@ backend dafny",
+      "//@ option string-semantics javascript-utf16",
+      "//@ option dafny-library local",
+      "export function loneSurrogate(): string {",
+      "  //@ extern",
+      "  //@ ensures \\result.length === 1 && \\result.charCodeAt(0) === 0xD800",
+      "  return String.fromCharCode(0xD800);",
+      "}",
+      "",
+    ].join("\n"));
+
+    const report = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(report.error, undefined);
+    assert.equal(report.ok, true, JSON.stringify(report.findings));
+    assert.equal(report.axioms.length, 1);
+  });
+});
+
+test("#310: edge-value probe catches partial codePointText(n) contradiction at astral n >= 0x10000", () => {
+  withTempProject(root => {
+    const tsPath = path.join(root, "codepoint.ts");
+    writeFileSync(tsPath, [
+      "//@ backend dafny",
+      "export function codePointText(n: number): string {",
+      "  //@ extern",
+      "  //@ requires 0 <= n && n <= 0x10FFFF && (n < 0xD800 || n > 0xDFFF)",
+      "  //@ ensures n >= 0x10000 ==> \\result.length === 2 && \\result.charCodeAt(0) === 0xD800",
+      "  //@ ensures n < 0x10000 ==> \\result.length === 1",
+      "  return String.fromCodePoint(n);",
+      "}",
+      "",
+    ].join("\n"));
+
+    // Symbolic probe alone does not catch partial contradictions (only false for n >= 0x10000).
+    const symOnly = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true, edgeValues: false });
+    assert.equal(symOnly.error, undefined);
+    assert.equal(symOnly.ok, true);
+
+    // Edge-value probe catches it immediately at 0x10000.
+    const withEdges = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true, edgeValues: true });
+    assert.equal(withEdges.error, undefined);
+    assert.equal(withEdges.ok, false);
+    assert.equal(withEdges.findings.length, 1);
+    assert.equal(withEdges.findings[0].kind, "unsatisfiable-ensures-at-edge");
+    assert.equal(withEdges.findings[0].axiom.name, "codePointText");
+    assert.deepEqual(withEdges.findings[0].witness, { n: "0x10000" });
+  });
+});
+
+test("#310: sound twin of codePointText(n) passes symbolic and edge-value probes", () => {
+  withTempProject(root => {
+    const tsPath = path.join(root, "codepoint-sound.ts");
+    writeFileSync(tsPath, [
+      "//@ backend dafny",
+      "export function codePointText(n: number): string {",
+      "  //@ extern",
+      "  //@ requires 0 <= n && n <= 0x10FFFF && (n < 0xD800 || n > 0xDFFF)",
+      "  //@ ensures \\result.length === 1 && \\result.charCodeAt(0) === n",
+      "  return String.fromCodePoint(n);",
+      "}",
+      "",
+    ].join("\n"));
+
+    const report = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(report.error, undefined);
+    assert.equal(report.ok, true, JSON.stringify(report.findings));
+  });
+});
+
+test("impure method {:axiom} contradiction is caught while sound twin passes", () => {
+  withTempProject(root => {
+    const badTs = path.join(root, "impure-bad.ts");
+    writeFileSync(badTs, [
+      "//@ backend dafny",
+      "export function badClock(x: number): number {",
+      "  //@ extern",
+      "  //@ impure",
+      "  //@ requires x >= 0",
+      "  //@ ensures \\result > x && \\result < x",
+      "  return x;",
+      "}",
+      "",
+    ].join("\n"));
+
+    const badReport = checkFile(badTs, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(badReport.error, undefined);
+    assert.equal(badReport.ok, false);
+    assert.equal(badReport.findings[0].kind, "unsatisfiable-ensures");
+    assert.equal(badReport.findings[0].axiom.kind, "method");
+
+    const goodTs = path.join(root, "impure-good.ts");
+    writeFileSync(goodTs, [
+      "//@ backend dafny",
+      "export function goodClock(x: number): number {",
+      "  //@ extern",
+      "  //@ impure",
+      "  //@ requires x >= 0",
+      "  //@ ensures \\result >= x",
+      "  return x;",
+      "}",
+      "",
+    ].join("\n"));
+
+    const goodReport = checkFile(goodTs, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(goodReport.error, undefined);
+    assert.equal(goodReport.ok, true, JSON.stringify(goodReport.findings));
+  });
+});
+
+test("unsatisfiable requires is distinguished from unsatisfiable ensures", () => {
+  withTempProject(root => {
+    const tsPath = path.join(root, "bad-req.ts");
+    writeFileSync(tsPath, [
+      "//@ backend dafny",
+      "export function impossibleInput(x: number): number {",
+      "  //@ extern",
+      "  //@ requires x > 10 && x < 5",
+      "  //@ ensures \\result === x",
+      "  return x;",
+      "}",
+      "",
+    ].join("\n"));
+
+    const report = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(report.error, undefined);
+    assert.equal(report.ok, false);
+    assert.equal(report.findings[0].kind, "unsatisfiable-requires");
+  });
+});
+
+test("built-in axiomatic preambles (StringSplit, SeqSort, SeqSortBy, StringToLower, StringToUpper) are probed and sound", () => {
+  withTempProject(root => {
+    const tsPath = path.join(root, "builtins.ts");
+    writeFileSync(tsPath, [
+      "//@ backend dafny",
+      "export function useBuiltins(s: string, xs: number[]): number {",
+      "  //@ verify",
+      "  const parts = s.split(':');",
+      "  const sorted = [...xs].sort((a, b) => a - b);",
+      "  const bare = [...xs].sort();",
+      "  return parts.length + sorted.length + bare.length + s.toLowerCase().length + s.toUpperCase().length;",
+      "}",
+      "",
+    ].join("\n"));
+
+    const report = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(report.error, undefined);
+    assert.equal(report.ok, true, JSON.stringify(report.findings));
+    assert.deepEqual(
+      report.axioms.map(a => a.name).sort(),
+      ["SeqSort", "SeqSortBy", "StringSplit", "StringToLower", "StringToUpper"],
+    );
+    assert.ok(report.probesRun >= 5);
+  });
+});
+
+test("#451 + #310: string-split-example-lemmascript has 0 axioms after dafny-preambles override", () => {
+  const report = checkFile(STRING_SPLIT_CODEC, { lscBin: LSC_BIN });
+  assert.equal(report.error, undefined);
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.axioms, []);
+  assert.equal(report.probesRun, 0);
+});
+
+test("#451 + #310: catches contradictory {:axiom} inside a dafny-preambles include override with proof-dir", () => {
+  withTempProject(root => {
+    mkdirSync(path.join(root, "dafny"));
+    mkdirSync(path.join(root, "src"));
+    writeFileSync(path.join(root, "lemmascript.json"), JSON.stringify({
+      "proof-dir": "proofs",
+      "dafny-preambles": {
+        StringSplit: { include: "dafny/custom-split.dfy" },
+      },
+    }));
+
+    // Contradictory custom axiom in included preamble file: promises length 0 AND length >= 1.
+    writeFileSync(path.join(root, "dafny", "custom-split.dfy"), [
+      "function {:axiom} StringSplit(s: string, d: string): seq<string>",
+      "  requires |d| > 0",
+      "  ensures |StringSplit(s, d)| == 0",
+      "  ensures |StringSplit(s, d)| >= 1",
+      "",
+    ].join("\n"));
+
+    const tsPath = path.join(root, "src", "parse.ts");
+    writeFileSync(tsPath, [
+      "//@ backend dafny",
+      "export function count(s: string): number {",
+      "  //@ verify",
+      "  return s.split(':').length;",
+      "}",
+      "",
+    ].join("\n"));
+
+    const badReport = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(badReport.error, undefined);
+    assert.equal(badReport.ok, false);
+    assert.equal(badReport.findings.length, 1);
+    assert.equal(badReport.findings[0].kind, "unsatisfiable-ensures");
+    assert.equal(badReport.findings[0].axiom.source, "preamble-override");
+    assert.equal(badReport.findings[0].axiom.name, "StringSplit");
+
+    // Fix the custom axiom -> passes cleanly.
+    writeFileSync(path.join(root, "dafny", "custom-split.dfy"), [
+      "function {:axiom} StringSplit(s: string, d: string): seq<string>",
+      "  requires |d| > 0",
+      "  ensures |StringSplit(s, d)| >= 1",
+      "",
+    ].join("\n"));
+
+    const goodReport = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(goodReport.error, undefined);
+    assert.equal(goodReport.ok, true, JSON.stringify(goodReport.findings));
+    assert.equal(goodReport.axioms[0].source, "preamble-override");
+  });
+});

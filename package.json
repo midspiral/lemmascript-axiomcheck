@@ -1,0 +1,29 @@
+{
+  "name": "lemmascript-axiomcheck",
+  "version": "0.1.0",
+  "description": "Consistency checker for LemmaScript Dafny {:axiom} declarations (externs, built-in preambles, and dafny-preambles overrides).",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "lemmascript-axiomcheck": "dist/src/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^25.5.0",
+    "typescript": "^5.7.0"
+  },
+  "keywords": [
+    "lemmascript",
+    "dafny",
+    "formal-verification",
+    "axioms",
+    "soundness"
+  ]
+}
