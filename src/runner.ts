@@ -27,6 +27,8 @@ export interface CheckFileOptions {
   readonly timeLimit?: number;
   /** Run `lsc gen --backend=dafny` whenever `.dfy.gen` is absent or stale (default: `false`). */
   readonly autoGen?: boolean;
+  /** Always probe `.dfy.gen` instead of `.dfy`, even when an up-to-date `.dfy` exists (default: `false`). */
+  readonly genOnly?: boolean;
 }
 
 export interface LscInvocation {
@@ -38,6 +40,17 @@ const TIMEOUT_OUTCOMES = new Set(["TimeOut", "OutOfResource", "OutOfMemory"]);
 
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
+}
+
+/** Check that every line of `generated` appears in order in `proof` (same containment rule as `lsc`). */
+function containsGeneratedLines(generated: string, proof: string): boolean {
+  const genLines = generated === "" ? [] : generated.split("\n");
+  const proofLines = proof.split("\n");
+  let g = 0;
+  for (let p = 0; p < proofLines.length && g < genLines.length; p++) {
+    if (proofLines[p] === genLines[g]) g++;
+  }
+  return g === genLines.length;
 }
 
 function invocationForExplicit(raw: string, baseDir: string): LscInvocation {
@@ -108,6 +121,7 @@ function errorReport(
   unprobedAxioms: readonly UnprobedAxiom[] = [],
   targetDfy: string | null = null,
   probesRun = 0,
+  status: "error" | "not-probed" = "error",
 ): FileCheckReport {
   return {
     file,
@@ -116,7 +130,7 @@ function errorReport(
     unprobedAxioms,
     probesRun,
     probesTimedOut: 0,
-    status: "error",
+    status,
     findings: [],
     ok: false,
     error,
@@ -275,7 +289,13 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
     const status = classifyStatus([], unprobedAxioms);
     return {
       file: absTs,
-      targetDfy: existsSync(info.dafny.genPath) ? info.dafny.genPath : existsSync(info.dafny.dfyPath) ? info.dafny.dfyPath : null,
+      targetDfy: !opts.genOnly && existsSync(info.dafny.dfyPath)
+        ? info.dafny.dfyPath
+        : existsSync(info.dafny.genPath)
+          ? info.dafny.genPath
+          : existsSync(info.dafny.dfyPath)
+            ? info.dafny.dfyPath
+            : null,
       axioms: [],
       unprobedAxioms,
       probesRun: 0,
@@ -288,6 +308,7 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
 
   // 2. Ensure `.dfy.gen` exists and matches the current TypeScript emission (`genHash`).
   const genPath = info.dafny.genPath;
+  const dfyPath = info.dafny.dfyPath;
   const isFresh = () => existsSync(genPath) && sha256(readFileSync(genPath, "utf8")) === info.dafny.genHash;
 
   if (!isFresh()) {
@@ -311,13 +332,26 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
     }
   }
 
+  // Prefer `.dfy` when it exists and contains every line of fresh `.dfy.gen` in order
+  // (so hand-written proof helpers referenced by specs resolve); otherwise probe `.dfy.gen`.
+  const genText = readFileSync(genPath, "utf8");
+  let targetDfy = genPath;
+  let staleDfyNote = "";
+  if (!opts.genOnly && existsSync(dfyPath)) {
+    if (containsGeneratedLines(genText, readFileSync(dfyPath, "utf8"))) {
+      targetDfy = dfyPath;
+    } else {
+      staleDfyNote = `\nNote: ${dfyPath} is out of sync with ${genPath}; run \`lsc regen\` to include helpers defined in ${path.basename(dfyPath)}.`;
+    }
+  }
+
   // 3. Emit probes into a temporary `.dfy` file and run Dafny only on `AxiomProbe_*`.
   const probes = generateProbes(axioms, { edgeValues: opts.edgeValues ?? true });
   const tempDir = mkdtempSync(path.join(tmpdir(), "lsc-axiomcheck-"));
   try {
     const probePath = path.join(tempDir, "probes.dfy");
     const logPath = path.join(tempDir, "results.txt");
-    writeFileSync(probePath, renderProbeFile(genPath, probes));
+    writeFileSync(probePath, renderProbeFile(targetDfy, probes));
 
     const timeLimit = opts.timeLimit ?? 10;
     const dafnyArgs = [
@@ -333,18 +367,19 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
 
     const dafnyRes = spawnSync("dafny", dafnyArgs, { cwd: tempDir, encoding: "utf8" });
     if (dafnyRes.error) {
-      return errorReport(absTs, `Failed to run dafny: ${dafnyRes.error.message}`, axioms, unprobedAxioms, genPath, probes.length);
+      return errorReport(absTs, `Failed to run dafny: ${dafnyRes.error.message}`, axioms, unprobedAxioms, targetDfy, 0);
     }
 
-    // Fail closed if Dafny failed to parse or resolve the probe file (no results log).
+    // Fail closed with `not-probed` if Dafny could not parse/resolve the probe file before verification.
     if (!existsSync(logPath)) {
       return errorReport(
         absTs,
-        `Dafny failed before verification (exit ${dafnyRes.status}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}`,
+        `Dafny failed before verification (exit ${dafnyRes.status}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}${staleDfyNote}`,
         axioms,
         unprobedAxioms,
-        genPath,
-        probes.length,
+        targetDfy,
+        0,
+        "not-probed",
       );
     }
 
@@ -353,11 +388,12 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
     if (results.size === 0) {
       return errorReport(
         absTs,
-        `Dafny produced no probe results (exit ${dafnyRes.status}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}`,
+        `Dafny produced no probe results (exit ${dafnyRes.status}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}${staleDfyNote}`,
         axioms,
         unprobedAxioms,
-        genPath,
-        probes.length,
+        targetDfy,
+        0,
+        "not-probed",
       );
     }
 
@@ -365,7 +401,7 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
     const status = classifyStatus(findings, unprobedAxioms);
     return {
       file: absTs,
-      targetDfy: genPath,
+      targetDfy,
       axioms,
       unprobedAxioms,
       probesRun: probes.length,

@@ -75,6 +75,7 @@ export type ReportStatus =
   | "incomplete-coverage"
   | "vacuous-requires"
   | "contradiction-found"
+  | "not-probed"
   | "error";
 
 export interface FileCheckReport {
