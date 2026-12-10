@@ -1,6 +1,6 @@
 {
   "name": "lemmascript-axiomcheck",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Experimental consistency diagnostic for LemmaScript Dafny {:axiom} declarations (externs, built-in preambles, and dafny-preambles overrides).",
   "author": "midspiral <hello@midspiral.com>",
   "license": "MIT",
