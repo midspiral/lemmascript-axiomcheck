@@ -362,7 +362,19 @@ test("#451 + #310: dafny-preambles override with class static {:axiom} or module
       assert.equal(transReport.unprobedAxioms[0].file, path.join(root, "dafny", "core.dfy"));
     }
 
-    // Case 4: axiom-free override passes with 0 axioms and 0 unprobedAxioms.
+    // Case 4: missing transitive include fails with explicit error (never silent success).
+    writeFileSync(path.join(root, "dafny", "custom-split.dfy"), [
+      'include "missing-core.dfy"',
+      "function StringSplit(s: string, d: string): seq<string> requires |d| > 0 { [s] }",
+      "",
+    ].join("\n"));
+
+    const missingTransReport = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(missingTransReport.ok, false);
+    assert.equal(missingTransReport.status, "error");
+    assert.match(missingTransReport.error ?? "", /missing-core\.dfy/);
+
+    // Case 5: axiom-free override passes with 0 axioms and 0 unprobedAxioms.
     writeFileSync(path.join(root, "dafny", "custom-split.dfy"), [
       "function StringSplit(s: string, d: string): seq<string> requires |d| > 0 { [s] }",
       "",
