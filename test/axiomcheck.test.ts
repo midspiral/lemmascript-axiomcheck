@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -427,5 +427,233 @@ test("resolveLsc supports explicit command/script, $LEMMASCRIPT checkout, and pr
       if (prevLemma !== undefined) process.env.LEMMASCRIPT = prevLemma; else delete process.env.LEMMASCRIPT;
       if (prevLemmaRoot !== undefined) process.env.LEMMASCRIPT_ROOT = prevLemmaRoot; else delete process.env.LEMMASCRIPT_ROOT;
     }
+  });
+});
+
+test("issue #1: probes .dfy by default to resolve proof-defined helpers, and reports not-probed under --gen-only or stale .dfy", () => {
+  withTempProject(root => {
+    const aTs = path.join(root, "a.ts");
+    const bTs = path.join(root, "b.ts");
+    const bDfy = path.join(root, "b.dfy");
+    const bGen = path.join(root, "b.dfy.gen");
+
+    writeFileSync(aTs, [
+      "//@ backend dafny",
+      "export function isBlank(s: string): boolean {",
+      "  //@ verify",
+      "  //@ ensures \\result === (s.length === 0)",
+      "  return s.length === 0;",
+      "}",
+      "export function isOk(s: string): boolean {",
+      "  //@ verify",
+      "  //@ ensures \\result === !isBlank(s)",
+      "  return s.length > 0;",
+      "}",
+      "",
+    ].join("\n"));
+
+    writeFileSync(bTs, [
+      "//@ backend dafny",
+      'import { isOk } from "./a";',
+      "export function accepts(s: string): boolean {",
+      "  //@ verify",
+      "  //@ ensures \\result === isOk(s)",
+      "  return isOk(s);",
+      "}",
+      "",
+    ].join("\n"));
+
+    // Generate b.dfy.gen and b.dfy first; without the hand-written `isBlank` helper, Dafny cannot resolve.
+    const unresolved = checkFile(bTs, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(unresolved.ok, false);
+    assert.equal(unresolved.status, "not-probed");
+    assert.equal(unresolved.probesRun, 0);
+    assert.deepEqual(unresolved.axioms.map(a => a.name), ["isOk"]);
+    assert.match(unresolved.error ?? "", /unresolved identifier: isBlank/);
+
+    // Add `isBlank` to the hand-written `b.dfy` (preserving all lines of `b.dfy.gen` in order).
+    const genText = readFileSync(bGen, "utf8");
+    writeFileSync(bDfy, `function isBlank(s: string): bool { |s| == 0 }\n\n${genText}`);
+
+    // Default run probes `b.dfy` and succeeds cleanly.
+    const viaDfy = checkFile(bTs, { lscBin: LSC_BIN });
+    assert.equal(viaDfy.error, undefined);
+    assert.equal(viaDfy.ok, true);
+    assert.equal(viaDfy.status, "no-contradiction-found");
+    assert.equal(viaDfy.targetDfy, bDfy);
+    assert.equal(viaDfy.axioms.length, 1);
+    assert.ok(viaDfy.probesRun > 0);
+
+    // --gen-only forces `b.dfy.gen` and reports `not-probed` with the unresolved helper.
+    const genOnly = checkFile(bTs, { lscBin: LSC_BIN, genOnly: true });
+    assert.equal(genOnly.ok, false);
+    assert.equal(genOnly.status, "not-probed");
+    assert.equal(genOnly.targetDfy, bGen);
+    assert.equal(genOnly.probesRun, 0);
+    assert.equal(genOnly.axioms.length, 1);
+    assert.match(genOnly.error ?? "", /unresolved identifier: isBlank/);
+
+    // Mutate `b.ts` and regenerate `.dfy.gen` without updating `b.dfy`:
+    // stale `b.dfy` must NOT be probed; falls back to fresh `b.dfy.gen` and includes a regen hint.
+    writeFileSync(bTs, [
+      "//@ backend dafny",
+      'import { isOk } from "./a";',
+      "export function accepts2(s: string): boolean {",
+      "  //@ verify",
+      "  //@ ensures \\result === isOk(s)",
+      "  return isOk(s);",
+      "}",
+      "",
+    ].join("\n"));
+
+    const staleDfy = checkFile(bTs, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(staleDfy.ok, false);
+    assert.equal(staleDfy.status, "not-probed");
+    assert.equal(staleDfy.targetDfy, bGen);
+    assert.match(staleDfy.error ?? "", /out of sync/);
+    assert.match(staleDfy.error ?? "", /lsc regen/);
+  });
+});
+
+test("probing .dfy with --verify-included-files still filters verification strictly to AxiomProbe_*", () => {
+  withTempProject(root => {
+    mkdirSync(path.join(root, "dafny"));
+    writeFileSync(path.join(root, "lemmascript.json"), JSON.stringify({
+      "dafny-preambles": {
+        StringSplit: { include: "dafny/verified-split.dfy" },
+      },
+    }));
+    writeFileSync(path.join(root, "dafny", "verified-split.dfy"), [
+      "function StringSplit(s: string, d: string): seq<string>",
+      "  requires |d| > 0",
+      "{ [s] }",
+      "",
+    ].join("\n"));
+
+    const tsPath = path.join(root, "mixed.ts");
+    const dfyPath = path.join(root, "mixed.dfy");
+    const genPath = path.join(root, "mixed.dfy.gen");
+    writeFileSync(tsPath, [
+      "//@ backend dafny",
+      "export function ext(n: number): number {",
+      "  //@ extern",
+      "  //@ requires n >= 0",
+      "  //@ ensures \\result >= n",
+      "  return n;",
+      "}",
+      "export function count(s: string, n: number): number {",
+      "  //@ verify",
+      "  //@ requires n >= 0",
+      "  return s.split(':').length + ext(n);",
+      "}",
+      "",
+    ].join("\n"));
+
+    const init = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(init.ok, true);
+
+    // Add a failing user lemma in `mixed.dfy`; axiomcheck must ignore it and probe only AxiomProbe_*.
+    const genText = readFileSync(genPath, "utf8");
+    writeFileSync(dfyPath, `${genText}\nlemma UnrelatedUserLemma() ensures false {}\n`);
+
+    const report = checkFile(tsPath, { lscBin: LSC_BIN });
+    assert.equal(report.error, undefined);
+    assert.equal(report.ok, true);
+    assert.equal(report.status, "no-contradiction-found");
+    assert.equal(report.targetDfy, dfyPath);
+    assert.deepEqual(report.axioms.map(a => a.name), ["ext"]);
+  });
+});
+
+test("Dafny crash or invalid CLI failure reports error, not not-probed", () => {
+  withTempProject(root => {
+    const tsPath = path.join(root, "crash.ts");
+    writeFileSync(tsPath, [
+      "//@ backend dafny",
+      "export function ext(n: number): number {",
+      "  //@ extern",
+      "  //@ requires n >= 0",
+      "  //@ ensures \\result >= n",
+      "  return n;",
+      "}",
+      "",
+    ].join("\n"));
+
+    // Overflowing --verification-time-limit triggers a Dafny internal error / signal (not exit code 2).
+    const report = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true, timeLimit: 2147483648 });
+    assert.equal(report.ok, false);
+    assert.equal(report.status, "error");
+    assert.equal(report.probesRun, 0);
+    assert.match(report.error ?? "", /Dafny (failed before verification|produced no probe results)/);
+  });
+});
+
+test("probing .dfy passes registered proof-files and explicit --proof-file so contradictions are not lost", () => {
+  withTempProject(root => {
+    const tsPath = path.join(root, "demo.ts");
+    const dfyPath = path.join(root, "demo.dfy");
+    const genPath = path.join(root, "demo.dfy.gen");
+    const lawsPath = path.join(root, "laws.dfy");
+
+    writeFileSync(lawsPath, [
+      "lemma SharedFact()",
+      "  ensures true",
+      "{}",
+      "",
+    ].join("\n"));
+
+    writeFileSync(tsPath, [
+      "//@ backend dafny",
+      "export function loneSurrogate(): string {",
+      "  //@ extern",
+      "  //@ ensures \\result.length === 1 && \\result.charCodeAt(0) === 0xD800",
+      "  return String.fromCharCode(0xD800);",
+      "}",
+      "export function width(s: string): number {",
+      "  //@ verify",
+      "  //@ ensures \\result >= 0",
+      "  return loneSurrogate().length + s.length;",
+      "}",
+      "",
+    ].join("\n"));
+
+    writeFileSync(path.join(root, "lemmascript.json"), JSON.stringify({
+      "proof-files": {
+        "demo.ts": ["laws.dfy"],
+      },
+    }));
+
+    // Generate demo.dfy.gen & demo.dfy, then add an unrelated lemma calling SharedFact() from laws.dfy.
+    const init = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(init.status, "contradiction-found");
+
+    const genText = readFileSync(genPath, "utf8");
+    writeFileSync(dfyPath, `${genText}\nlemma UsesSharedFact() { SharedFact(); }\n`);
+
+    // Case 1: registered proof-files in lemmascript.json resolves SharedFact and catches the contradiction.
+    const registered = checkFile(tsPath, { lscBin: LSC_BIN });
+    assert.equal(registered.error, undefined);
+    assert.equal(registered.ok, false);
+    assert.equal(registered.status, "contradiction-found");
+    assert.equal(registered.targetDfy, dfyPath);
+    assert.equal(registered.findings[0].axiom.name, "loneSurrogate");
+
+    // Case 2: without proof-files in lemmascript.json, explicit proofFiles (--proof-file) resolves SharedFact.
+    writeFileSync(path.join(root, "lemmascript.json"), JSON.stringify({}));
+    const withoutExplicit = checkFile(tsPath, { lscBin: LSC_BIN });
+    assert.equal(withoutExplicit.status, "not-probed");
+    assert.match(withoutExplicit.error ?? "", /SharedFact/);
+
+    const withExplicit = checkFile(tsPath, { lscBin: LSC_BIN, proofFiles: [lawsPath] });
+    assert.equal(withExplicit.error, undefined);
+    assert.equal(withExplicit.ok, false);
+    assert.equal(withExplicit.status, "contradiction-found");
+    assert.equal(withExplicit.targetDfy, dfyPath);
+
+    // Case 3: missing explicit proof file fails closed as error (not not-probed).
+    const missing = checkFile(tsPath, { lscBin: LSC_BIN, proofFiles: [path.join(root, "nope.dfy")] });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.status, "error");
+    assert.match(missing.error ?? "", /Proof file not found/);
   });
 });

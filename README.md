@@ -18,6 +18,8 @@ npm install --save-dev lemmascript lemmascript-axiomcheck
 npx lemmascript-axiomcheck path/to/file.ts
 npx lemmascript-axiomcheck --gen --json path/to/file.ts
 npx lemmascript-axiomcheck --symbolic-only path/to/file.ts
+npx lemmascript-axiomcheck --gen-only path/to/file.ts
+npx lemmascript-axiomcheck --proof-file=path/to/helpers.dfy path/to/file.ts
 ```
 
 With no file arguments, reads entries from `LemmaScript-files.txt`.
@@ -37,8 +39,8 @@ With no file arguments, reads entries from `LemmaScript-files.txt`.
    - `dafny.axioms` — Dafny signatures and `requires` clauses for every emitted `//@ extern` (including lifted cross-file contracts) and active built-in axiomatic preamble (`StringSplit`, `SeqSort`, `SeqSortBy`, `StringToLower`, `StringToUpper`).
    - `dafny.unprobedAxioms` — file/line locations of any `{:axiom}` or `@Axiom` tokens inside user `dafny-preambles` overrides.
    - `dafny.genPath`, `dafny.genHash`, `dafny.dfyPath`, and `dafny.verifyFlags`.
-2. Checks that `.dfy.gen` exists and matches `dafny.genHash` — rejecting stale artifacts by default, or regenerating them when `--gen` is passed.
-3. Generates a temporary `.dfy` file that `include`s `.dfy.gen` and attempts to derive `ensures false` for each axiom (using a `lemma` for pure functions and a `method` for impure `method {:axiom}`s):
+2. Checks that `.dfy.gen` exists and matches `dafny.genHash` — rejecting stale artifacts by default, or regenerating them when `--gen` is passed. If the companion `.dfy` exists and contains every line of `.dfy.gen` in order (and `--gen-only` is not passed), probes run against `.dfy` together with any `"proof-files"` configured in `lemmascript.json` (plus any explicit `--proof-file=<path>` flags) so hand-written proof helpers resolve automatically; otherwise probes run against `.dfy.gen`. (Probing `.dfy` assumes `lsc check` verifies the proofs and polices `.dfy` additions.)
+3. Generates a temporary `.dfy` file that `include`s the selected `.dfy` / `.dfy.gen` and attempts to derive `ensures false` for each axiom (using a `lemma` for pure functions and a `method` for impure `method {:axiom}`s):
 
    ```dafny
    lemma AxiomProbe_call_0_loneSurrogate()
@@ -61,8 +63,9 @@ With no file arguments, reads entries from `LemmaScript-files.txt`.
 | `contradiction-found` | `unsatisfiable-ensures`, `unsatisfiable-ensures-at-edge` | 1 | A call probe verified (`ensures false` was proved), showing the axiom's postconditions contradict the active verification model. |
 | `vacuous-requires` | `vacuous-requires` | 1 | A precondition probe verified — no input satisfies `requires` (logically consistent, but usually a specification bug). |
 | `incomplete-coverage` | *(none; `unprobedAxioms` non-empty)* | 1 | A user `dafny-preambles` override contains `{:axiom}` or `@Axiom` tokens that are not probed here; inspect with `dafny audit`. |
+| `not-probed` | *(none; `axioms` and `error` set)* | 1 | `lsc` reported the axioms, but Dafny could not parse or resolve the probe file before verification (`probesRun: 0`), e.g. missing helper context under `--gen-only` or a type mismatch. |
 | `no-contradiction-found` | *(none)* | 0 | No probe proved `false` (or there were 0 axioms). Failed or timed-out probes cannot certify consistency; timeouts are reported in `probesTimedOut`. |
-| `error` | *(none; `error` set)* | 1 | `lsc` or Dafny failed, a transitive preamble `include` is missing, or `.dfy.gen` is absent/stale without `--gen`. |
+| `error` | *(none; `error` set)* | 1 | `lsc` failed, Dafny could not be launched, a transitive preamble `include` is missing, or `.dfy.gen` is absent/stale without `--gen`. |
 
 ## Examples
 

@@ -32,6 +32,8 @@ function usage(exitCode = 1): never {
   log("  --symbolic-only    Run symbolic probes only (skip concrete edge-value probes)");
   log("  --time-limit=<sec> Per-probe Dafny verification time limit (default: 10)");
   log("  --gen              Run `lsc gen --backend=dafny` if .dfy.gen is absent or stale");
+  log("  --gen-only         Always probe .dfy.gen instead of .dfy");
+  log("  --proof-file=<p>   Pass an extra .dfy proof file to Dafny (repeatable)");
   log("  --json             Print machine-readable JSON report");
   log("  -v, --version      Print package version");
   log("  -h, --help         Print this help message");
@@ -57,7 +59,9 @@ export function runCli(args: readonly string[]): void {
   let edgeValues = true;
   let timeLimit = 10;
   let autoGen = false;
+  let genOnly = false;
   let json = false;
+  const proofFiles: string[] = [];
   const files: string[] = [];
 
   for (const arg of args) {
@@ -69,6 +73,15 @@ export function runCli(args: readonly string[]): void {
     else if (arg.startsWith("--config=")) configPath = arg.slice("--config=".length);
     else if (arg === "--symbolic-only") edgeValues = false;
     else if (arg === "--gen") autoGen = true;
+    else if (arg === "--gen-only") genOnly = true;
+    else if (arg.startsWith("--proof-file=")) {
+      const pf = arg.slice("--proof-file=".length);
+      if (!pf) {
+        console.error("ERROR: --proof-file requires a path");
+        process.exit(1);
+      }
+      proofFiles.push(pf);
+    }
     else if (arg === "--json") json = true;
     else if (arg.startsWith("--time-limit=")) {
       const val = arg.slice("--time-limit=".length);
@@ -87,7 +100,7 @@ export function runCli(args: readonly string[]): void {
 
   const targets = files.length > 0 ? files : readManifestFiles();
   const reports: FileCheckReport[] = targets.map(file =>
-    checkFile(file, { lscBin, configPath, edgeValues, timeLimit, autoGen }),
+    checkFile(file, { lscBin, configPath, edgeValues, timeLimit, autoGen, genOnly, proofFiles }),
   );
 
   if (json) {
@@ -98,7 +111,9 @@ export function runCli(args: readonly string[]): void {
       const unprobedNote = r.unprobedAxioms.length > 0
         ? `, ${r.unprobedAxioms.length} unprobed override axiom(s)`
         : "";
-      if (r.error) {
+      if (r.status === "not-probed") {
+        console.error(`NOT-PROBED ${r.file}: ${r.axioms.length} axiom(s) could not be probed — ${r.error}`);
+      } else if (r.error) {
         console.error(`ERROR ${r.file}: ${r.error}`);
       } else if (r.findings.length > 0 || r.unprobedAxioms.length > 0) {
         const contradictions = r.findings.filter(f => f.kind !== "vacuous-requires").length;
