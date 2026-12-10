@@ -33,6 +33,7 @@ export interface TypedInfoDafny {
   readonly genPath?: string;
   readonly genHash?: string;
   readonly dfyPath?: string;
+  readonly proofFiles?: readonly string[];
   readonly verifyFlags?: readonly string[];
   readonly axioms?: readonly DafnyAxiomInfo[];
   readonly unprobedAxioms?: readonly UnprobedAxiom[];
@@ -44,6 +45,7 @@ export interface TypedInfoOutput {
   readonly lemmascript: string;
   readonly file: string;
   readonly backendDirective: string | null;
+  readonly options?: Record<string, unknown>;
   readonly dafny: TypedInfoDafny;
 }
 

@@ -19,6 +19,7 @@ npx lemmascript-axiomcheck path/to/file.ts
 npx lemmascript-axiomcheck --gen --json path/to/file.ts
 npx lemmascript-axiomcheck --symbolic-only path/to/file.ts
 npx lemmascript-axiomcheck --gen-only path/to/file.ts
+npx lemmascript-axiomcheck --proof-file=path/to/helpers.dfy path/to/file.ts
 ```
 
 With no file arguments, reads entries from `LemmaScript-files.txt`.
@@ -38,7 +39,7 @@ With no file arguments, reads entries from `LemmaScript-files.txt`.
    - `dafny.axioms` — Dafny signatures and `requires` clauses for every emitted `//@ extern` (including lifted cross-file contracts) and active built-in axiomatic preamble (`StringSplit`, `SeqSort`, `SeqSortBy`, `StringToLower`, `StringToUpper`).
    - `dafny.unprobedAxioms` — file/line locations of any `{:axiom}` or `@Axiom` tokens inside user `dafny-preambles` overrides.
    - `dafny.genPath`, `dafny.genHash`, `dafny.dfyPath`, and `dafny.verifyFlags`.
-2. Checks that `.dfy.gen` exists and matches `dafny.genHash` — rejecting stale artifacts by default, or regenerating them when `--gen` is passed. If the companion `.dfy` exists and contains every line of `.dfy.gen` in order (and `--gen-only` is not passed), probes run against `.dfy` so hand-written proof helpers referenced by specs resolve automatically; otherwise probes run against `.dfy.gen`. (Probing `.dfy` assumes `lsc check` verifies the proofs and polices `.dfy` additions.)
+2. Checks that `.dfy.gen` exists and matches `dafny.genHash` — rejecting stale artifacts by default, or regenerating them when `--gen` is passed. If the companion `.dfy` exists and contains every line of `.dfy.gen` in order (and `--gen-only` is not passed), probes run against `.dfy` together with any `"proof-files"` configured in `lemmascript.json` (plus any explicit `--proof-file=<path>` flags) so hand-written proof helpers resolve automatically; otherwise probes run against `.dfy.gen`. (Probing `.dfy` assumes `lsc check` verifies the proofs and polices `.dfy` additions.)
 3. Generates a temporary `.dfy` file that `include`s the selected `.dfy` / `.dfy.gen` and attempts to derive `ensures false` for each axiom (using a `lemma` for pure functions and a `method` for impure `method {:axiom}`s):
 
    ```dafny

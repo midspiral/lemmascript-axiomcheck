@@ -29,6 +29,8 @@ export interface CheckFileOptions {
   readonly autoGen?: boolean;
   /** Always probe `.dfy.gen` instead of `.dfy`, even when an up-to-date `.dfy` exists (default: `false`). */
   readonly genOnly?: boolean;
+  /** Extra `.dfy` proof files to pass to Dafny alongside the probed file (repeatable `--proof-file`). */
+  readonly proofFiles?: readonly string[];
 }
 
 export interface LscInvocation {
@@ -51,6 +53,50 @@ function containsGeneratedLines(generated: string, proof: string): boolean {
     if (proofLines[p] === genLines[g]) g++;
   }
   return g === genLines.length;
+}
+
+/** Find `fileName` at or above `fromPath` (matching LemmaScript's `findUp`). */
+function findUp(fileName: string, fromPath: string): string | null {
+  let dir = path.dirname(path.resolve(fromPath));
+  while (true) {
+    const candidate = path.join(dir, fileName);
+    if (existsSync(candidate)) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+/**
+ * Resolve `proof-files` configured for `absTs` in `lemmascript.json`
+ * (preferring `info.dafny.proofFiles` when provided by `lsc`, otherwise
+ * resolving `info.options["proof-files"]` relative to `lemmascript.json`).
+ */
+function resolveRegisteredProofFiles(
+  absTs: string,
+  configPath: string | undefined,
+  info: TypedInfoOutput,
+): string[] {
+  if (Array.isArray(info.dafny.proofFiles)) {
+    return info.dafny.proofFiles.map(file => path.resolve(file));
+  }
+  const rawMap = info.options?.["proof-files"];
+  if (!rawMap || typeof rawMap !== "object" || Array.isArray(rawMap)) return [];
+  const map = rawMap as Record<string, unknown>;
+  const configFile = configPath ? path.resolve(configPath) : findUp("lemmascript.json", absTs);
+  if (!configFile) return [];
+  const configDir = path.dirname(configFile);
+  const rel = path.relative(configDir, absTs);
+  const relPosix = rel.replace(/\\/g, "/");
+  const entry = Object.hasOwn(map, rel)
+    ? map[rel]
+    : Object.hasOwn(map, relPosix)
+      ? map[relPosix]
+      : undefined;
+  if (!Array.isArray(entry)) return [];
+  return entry
+    .filter((f): f is string => typeof f === "string" && f.length > 0)
+    .map(f => path.resolve(configDir, f));
 }
 
 function invocationForExplicit(raw: string, baseDir: string): LscInvocation {
@@ -345,6 +391,16 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
     }
   }
 
+  // Pass registered `proof-files` (when probing `.dfy`) plus any explicit `--proof-file` args.
+  const registeredProofs = targetDfy === dfyPath ? resolveRegisteredProofFiles(absTs, opts.configPath, info) : [];
+  const explicitProofs = (opts.proofFiles ?? []).map(f => path.resolve(f));
+  const extraProofFiles = [...new Set([...registeredProofs, ...explicitProofs])];
+  for (const pf of extraProofFiles) {
+    if (!existsSync(pf)) {
+      return errorReport(absTs, `Proof file not found: ${pf}`, axioms, unprobedAxioms, targetDfy, 0);
+    }
+  }
+
   // 3. Emit probes into a temporary `.dfy` file and run Dafny only on `AxiomProbe_*`.
   const probes = generateProbes(axioms, { edgeValues: opts.edgeValues ?? true });
   const tempDir = mkdtempSync(path.join(tmpdir(), "lsc-axiomcheck-"));
@@ -363,6 +419,7 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
       "--log-format",
       `text;LogFileName=${logPath}`,
       probePath,
+      ...extraProofFiles,
     ];
 
     const dafnyRes = spawnSync("dafny", dafnyArgs, { cwd: tempDir, encoding: "utf8" });

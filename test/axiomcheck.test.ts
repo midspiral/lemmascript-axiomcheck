@@ -587,3 +587,73 @@ test("Dafny crash or invalid CLI failure reports error, not not-probed", () => {
     assert.match(report.error ?? "", /Dafny (failed before verification|produced no probe results)/);
   });
 });
+
+test("probing .dfy passes registered proof-files and explicit --proof-file so contradictions are not lost", () => {
+  withTempProject(root => {
+    const tsPath = path.join(root, "demo.ts");
+    const dfyPath = path.join(root, "demo.dfy");
+    const genPath = path.join(root, "demo.dfy.gen");
+    const lawsPath = path.join(root, "laws.dfy");
+
+    writeFileSync(lawsPath, [
+      "lemma SharedFact()",
+      "  ensures true",
+      "{}",
+      "",
+    ].join("\n"));
+
+    writeFileSync(tsPath, [
+      "//@ backend dafny",
+      "export function loneSurrogate(): string {",
+      "  //@ extern",
+      "  //@ ensures \\result.length === 1 && \\result.charCodeAt(0) === 0xD800",
+      "  return String.fromCharCode(0xD800);",
+      "}",
+      "export function width(s: string): number {",
+      "  //@ verify",
+      "  //@ ensures \\result >= 0",
+      "  return loneSurrogate().length + s.length;",
+      "}",
+      "",
+    ].join("\n"));
+
+    writeFileSync(path.join(root, "lemmascript.json"), JSON.stringify({
+      "proof-files": {
+        "demo.ts": ["laws.dfy"],
+      },
+    }));
+
+    // Generate demo.dfy.gen & demo.dfy, then add an unrelated lemma calling SharedFact() from laws.dfy.
+    const init = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(init.status, "contradiction-found");
+
+    const genText = readFileSync(genPath, "utf8");
+    writeFileSync(dfyPath, `${genText}\nlemma UsesSharedFact() { SharedFact(); }\n`);
+
+    // Case 1: registered proof-files in lemmascript.json resolves SharedFact and catches the contradiction.
+    const registered = checkFile(tsPath, { lscBin: LSC_BIN });
+    assert.equal(registered.error, undefined);
+    assert.equal(registered.ok, false);
+    assert.equal(registered.status, "contradiction-found");
+    assert.equal(registered.targetDfy, dfyPath);
+    assert.equal(registered.findings[0].axiom.name, "loneSurrogate");
+
+    // Case 2: without proof-files in lemmascript.json, explicit proofFiles (--proof-file) resolves SharedFact.
+    writeFileSync(path.join(root, "lemmascript.json"), JSON.stringify({}));
+    const withoutExplicit = checkFile(tsPath, { lscBin: LSC_BIN });
+    assert.equal(withoutExplicit.status, "not-probed");
+    assert.match(withoutExplicit.error ?? "", /SharedFact/);
+
+    const withExplicit = checkFile(tsPath, { lscBin: LSC_BIN, proofFiles: [lawsPath] });
+    assert.equal(withExplicit.error, undefined);
+    assert.equal(withExplicit.ok, false);
+    assert.equal(withExplicit.status, "contradiction-found");
+    assert.equal(withExplicit.targetDfy, dfyPath);
+
+    // Case 3: missing explicit proof file fails closed as error (not not-probed).
+    const missing = checkFile(tsPath, { lscBin: LSC_BIN, proofFiles: [path.join(root, "nope.dfy")] });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.status, "error");
+    assert.match(missing.error ?? "", /Proof file not found/);
+  });
+});
