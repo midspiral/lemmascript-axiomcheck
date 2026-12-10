@@ -1,0 +1,5 @@
+$ lemmascript-axiomcheck --gen examples/vacuous-requires.ts
+exit 1
+
+FAIL examples/vacuous-requires.ts: 1 vacuous precondition(s) (1 probed axiom(s), 10 probes)
+  - extern 'impossibleInput': vacuous preconditions (requires clauses are unsatisfiable under the active model; input domain is empty)

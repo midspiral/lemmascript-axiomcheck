@@ -1,0 +1,4 @@
+$ lemmascript-axiomcheck --gen examples/builtin-preambles.ts
+exit 0
+
+OK examples/builtin-preambles.ts: 5 axiom(s), 26 probe(s) — no contradiction found

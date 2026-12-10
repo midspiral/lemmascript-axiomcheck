@@ -37,7 +37,7 @@ jobs:
 
       - run: npm install
 
-      - name: Typecheck, unit tests, and package smoke test
+      - name: Typecheck, unit tests, examples, and package smoke test
         env:
           LEMMASCRIPT: ${{ github.workspace }}/.tooling/LemmaScript
-        run: npm run typecheck && npm test && npm run test:package
+        run: npm run typecheck && npm test && npm run examples:check && npm run test:package

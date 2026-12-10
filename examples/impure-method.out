@@ -1,0 +1,5 @@
+$ lemmascript-axiomcheck --gen examples/impure-method.ts
+exit 1
+
+FAIL examples/impure-method.ts: 1 contradiction(s) (1 probed axiom(s), 10 probes)
+  - extern 'badClock': contradiction found (ensures are unsatisfiable under the active model)

@@ -1,0 +1,5 @@
+$ lemmascript-axiomcheck --gen examples/override-unprobed/parse.ts
+exit 1
+
+FAIL examples/override-unprobed/parse.ts: 1 unprobed override axiom(s) (0 probed axiom(s), 0 probes)
+  - unprobed {:axiom}/@Axiom in dafny-preambles override (examples/override-unprobed/dafny/custom-split.dfy:2); audit with `dafny audit`

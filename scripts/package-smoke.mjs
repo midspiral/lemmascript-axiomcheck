@@ -62,8 +62,8 @@ try {
     assert.ok(entries.includes(required), `Missing ${required} in packed tarball:\n${entries.join("\n")}`);
   }
   assert.ok(
-    !entries.some(e => e.startsWith("package/test/") || e.startsWith("package/dist/test/")),
-    `Test files leaked into packed tarball:\n${entries.join("\n")}`,
+    !entries.some(e => e.startsWith("package/test/") || e.startsWith("package/dist/test/") || e.startsWith("package/examples/")),
+    `Test or example files leaked into packed tarball:\n${entries.join("\n")}`,
   );
 
   // 3. Install tarball into fresh consumer project (offline; package has 0 runtime deps)

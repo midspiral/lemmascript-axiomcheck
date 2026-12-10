@@ -1,0 +1,7 @@
+{
+  "dafny-preambles": {
+    "StringSplit": {
+      "include": "dafny/custom-split.dfy"
+    }
+  }
+}

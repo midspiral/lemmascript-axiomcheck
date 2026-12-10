@@ -1,0 +1,5 @@
+$ lemmascript-axiomcheck --gen examples/lone-surrogate-scalar.ts
+exit 1
+
+FAIL examples/lone-surrogate-scalar.ts: 1 contradiction(s) (1 probed axiom(s), 1 probes)
+  - extern 'loneSurrogate': contradiction found (ensures are unsatisfiable under the active model)

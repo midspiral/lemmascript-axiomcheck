@@ -49,6 +49,10 @@ With no file arguments, reads entries from `LemmaScript-files.txt`.
    - Failed or timed-out probes cannot establish consistency — reported as `no-contradiction-found` with explicit timeout counts (`probesTimedOut`, exit 0).
    - Parse/resolution errors, missing transitive includes, and stale artifacts fail closed (exit 1).
 
+## Examples
+
+See [examples/README.md](examples/README.md) for a browsable suite of `.ts` inputs and `.out` snapshots covering symbolic contradictions, UTF-16 vs scalar controls, edge-value witnesses, impure `method {:axiom}`s, vacuous preconditions, built-in preambles, and `dafny-preambles` overrides (`npm run examples:check`).
+
 ## Development (from source)
 
 Run directly from source with zero build step (Node ≥22.18 / 24+):

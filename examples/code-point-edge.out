@@ -1,0 +1,5 @@
+$ lemmascript-axiomcheck --gen examples/code-point-edge.ts
+exit 1
+
+FAIL examples/code-point-edge.ts: 1 contradiction(s) (1 probed axiom(s), 10 probes)
+  - extern 'codePointText': contradiction found at (n = 0x10000) (ensures are unsatisfiable under the active model)

@@ -41,6 +41,8 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test test/*.test.ts",
+    "examples:check": "node examples/run.mjs",
+    "examples:update": "node examples/run.mjs --update",
     "test:package": "npm run build && node scripts/package-smoke.mjs",
     "prepublishOnly": "npm run typecheck && npm run test:package"
   },
