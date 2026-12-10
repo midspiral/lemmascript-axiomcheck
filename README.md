@@ -4,6 +4,33 @@
 
 `lemmascript-axiomcheck` searches for contradictions and vacuous preconditions — passing runs mean *no contradiction was found*, **not** that an axiom is certified consistent or faithful to JavaScript runtime semantics.
 
+## Install
+
+Requires Node.js 22 or newer, Dafny 4.11, and LemmaScript `>= 0.6.20`:
+
+```sh
+npm install --save-dev lemmascript lemmascript-axiomcheck
+```
+
+## Usage
+
+```sh
+npx lemmascript-axiomcheck path/to/file.ts
+npx lemmascript-axiomcheck --gen --json path/to/file.ts
+npx lemmascript-axiomcheck --symbolic-only path/to/file.ts
+```
+
+With no file arguments, reads entries from `LemmaScript-files.txt`.
+
+### Locating `lsc`
+
+`lemmascript-axiomcheck` resolves `lsc` automatically in order:
+1. `--lsc=<cmd>` flag or `$LSC_BIN`
+2. `$LEMMASCRIPT` / `$LEMMASCRIPT_ROOT` checkout (`<root>/tools/dist/lsc.js`)
+3. Local project or peer `node_modules/lemmascript/tools/dist/lsc.js`
+4. Sibling `../LemmaScript/tools/dist/lsc.js` checkout
+5. `lsc` on `PATH`
+
 ## How it works
 
 1. Calls `lsc info --typed <file.ts>` to read:
@@ -20,18 +47,20 @@
    - Any `requires` probe that **verifies** (`Correct`) → `vacuous-requires` (exit 1).
    - Any `{:axiom}` / `@Axiom` inside a user `dafny-preambles` override → `incomplete-coverage` (exit 1; audit with `dafny audit`).
    - Failed or timed-out probes cannot establish consistency — reported as `no-contradiction-found` with explicit timeout counts (`probesTimedOut`, exit 0).
-   - Parse/resolution errors and stale artifacts fail closed (exit 1).
+   - Parse/resolution errors, missing transitive includes, and stale artifacts fail closed (exit 1).
 
-## Usage
+## Development (from source)
+
+Run directly from source with zero build step (Node ≥22.18 / 24+):
 
 ```sh
-node src/cli.ts --lsc=../LemmaScript/tools/dist/lsc.js path/to/file.ts
-node src/cli.ts --gen --json path/to/file.ts
-node src/cli.ts --symbolic-only path/to/file.ts
+LEMMASCRIPT=../LemmaScript node src/cli.ts --gen path/to/file.ts
+npm test
 ```
 
-## Testing
+Build and verify the publishable npm tarball locally:
 
 ```sh
-npm test
+npm run typecheck
+npm run test:package
 ```

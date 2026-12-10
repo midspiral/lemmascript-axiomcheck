@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * lemmascript-axiomcheck — consistency checker for LemmaScript Dafny {:axiom}s.
+ * lemmascript-axiomcheck — experimental consistency diagnostic for LemmaScript Dafny {:axiom}s.
  *
  * Consumes `lsc info --typed` and probes every active `{:axiom}` (externs,
  * built-in preambles, and `dafny-preambles` overrides) with Dafny `ensures false`
@@ -8,20 +8,35 @@
  * unsatisfiable axiom under the active verification model.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { checkFile } from "./runner.ts";
 import type { FileCheckReport } from "./types.ts";
 
-function usage(): never {
-  console.error("Usage: lemmascript-axiomcheck [options] [<file.ts> ...]");
-  console.error("  --lsc=<cmd>        Path or command for lsc (default: $LSC_BIN or 'lsc')");
-  console.error("  --config=<path>    Pin lemmascript.json (forwarded to lsc)");
-  console.error("  --symbolic-only    Run symbolic probes only (skip concrete edge-value probes)");
-  console.error("  --time-limit=<sec> Per-probe Dafny verification time limit (default: 10)");
-  console.error("  --gen              Run `lsc gen --backend=dafny` if .dfy.gen is absent");
-  console.error("  --json             Print machine-readable JSON report");
-  console.error("With no file arguments, reads entries from LemmaScript-files.txt.");
-  process.exit(1);
+function readPackageVersion(): string {
+  try {
+    const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../package.json");
+    const parsed = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string };
+    return parsed.version ?? "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+
+function usage(exitCode = 1): never {
+  const log = exitCode === 0 ? console.log : console.error;
+  log("Usage: lemmascript-axiomcheck [options] [<file.ts> ...]");
+  log("  --lsc=<cmd>        Path or command for lsc (default: $LSC_BIN, $LEMMASCRIPT, local lemmascript, or 'lsc')");
+  log("  --config=<path>    Pin lemmascript.json (forwarded to lsc)");
+  log("  --symbolic-only    Run symbolic probes only (skip concrete edge-value probes)");
+  log("  --time-limit=<sec> Per-probe Dafny verification time limit (default: 10)");
+  log("  --gen              Run `lsc gen --backend=dafny` if .dfy.gen is absent or stale");
+  log("  --json             Print machine-readable JSON report");
+  log("  -v, --version      Print package version");
+  log("  -h, --help         Print this help message");
+  log("With no file arguments, reads entries from LemmaScript-files.txt.");
+  process.exit(exitCode);
 }
 
 function readManifestFiles(): string[] {
@@ -36,8 +51,7 @@ function readManifestFiles(): string[] {
     .map(line => line.split(/\s+/)[0]);
 }
 
-function main() {
-  const args = process.argv.slice(2);
+export function runCli(args: readonly string[]): void {
   let lscBin: string | undefined;
   let configPath: string | undefined;
   let edgeValues = true;
@@ -47,8 +61,11 @@ function main() {
   const files: string[] = [];
 
   for (const arg of args) {
-    if (arg === "-h" || arg === "--help") usage();
-    else if (arg.startsWith("--lsc=")) lscBin = arg.slice("--lsc=".length);
+    if (arg === "-h" || arg === "--help") usage(0);
+    else if (arg === "-v" || arg === "--version") {
+      console.log(readPackageVersion());
+      return;
+    } else if (arg.startsWith("--lsc=")) lscBin = arg.slice("--lsc=".length);
     else if (arg.startsWith("--config=")) configPath = arg.slice("--config=".length);
     else if (arg === "--symbolic-only") edgeValues = false;
     else if (arg === "--gen") autoGen = true;
@@ -108,4 +125,16 @@ function main() {
   if (reports.some(r => !r.ok)) process.exit(1);
 }
 
-main();
+function isMainModule(): boolean {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(selfPath);
+  } catch {
+    return path.resolve(process.argv[1]) === selfPath;
+  }
+}
+
+if (isMainModule()) {
+  runCli(process.argv.slice(2));
+}

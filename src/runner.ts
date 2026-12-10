@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { generateProbes, PROBE_PREFIX, renderProbeFile } from "./probes.ts";
 import type {
   AxiomFinding,
@@ -15,7 +17,7 @@ import type {
 } from "./types.ts";
 
 export interface CheckFileOptions {
-  /** Command/path used to invoke `lsc` (default: `"lsc"`). */
+  /** Explicit command or path used to invoke `lsc` (overrides `$LSC_BIN`, `$LEMMASCRIPT`, and auto-discovery). */
   readonly lscBin?: string;
   /** Optional explicit `--config=<path>` forwarded to `lsc`. */
   readonly configPath?: string;
@@ -27,23 +29,76 @@ export interface CheckFileOptions {
   readonly autoGen?: boolean;
 }
 
+export interface LscInvocation {
+  readonly command: string;
+  readonly prefixArgs: readonly string[];
+}
+
 const TIMEOUT_OUTCOMES = new Set(["TimeOut", "OutOfResource", "OutOfMemory"]);
 
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-function resolveLscBin(raw: string): string {
-  return raw.includes("/") || raw.includes("\\") || raw.startsWith(".") ? path.resolve(raw) : raw;
+function invocationForExplicit(raw: string, baseDir: string): LscInvocation {
+  const isPath = raw.includes("/") || raw.includes("\\") || raw.startsWith(".");
+  const resolved = isPath ? path.resolve(baseDir, raw) : raw;
+  if (resolved.endsWith(".js") || resolved.endsWith(".mjs") || resolved.endsWith(".cjs")) {
+    return { command: process.execPath, prefixArgs: [resolved] };
+  }
+  return { command: resolved, prefixArgs: [] };
 }
 
-function invokeLsc(lscBin: string, args: readonly string[], cwd: string) {
-  const resolved = resolveLscBin(lscBin);
-  // Support invoking a `.js` or `.mjs` CLI script directly via node as well as an installed binary.
-  if (resolved.endsWith(".js") || resolved.endsWith(".mjs")) {
-    return spawnSync(process.execPath, [resolved, ...args], { cwd, encoding: "utf8" });
+/**
+ * Resolve how to invoke LemmaScript's `lsc` CLI:
+ *   1. Explicit path/command (`explicitBin` or `$LSC_BIN`)
+ *   2. `$LEMMASCRIPT` or `$LEMMASCRIPT_ROOT` checkout (`<root>/tools/dist/lsc.js` or direct `.js`)
+ *   3. Installed `lemmascript` in `cwd`'s `node_modules` or peer dependency tree (`lemmascript/tools/dist/lsc.js`)
+ *   4. Sibling checkout (`LemmaScript/tools/dist/lsc.js` or `../LemmaScript/tools/dist/lsc.js`)
+ *   5. `lsc` on `PATH`
+ */
+export function resolveLsc(explicitBin?: string, cwd = process.cwd()): LscInvocation {
+  const explicit = explicitBin || process.env.LSC_BIN;
+  if (explicit) {
+    return invocationForExplicit(explicit, process.cwd());
   }
-  return spawnSync(resolved, [...args], { cwd, encoding: "utf8" });
+
+  const envRoot = process.env.LEMMASCRIPT || process.env.LEMMASCRIPT_ROOT;
+  if (envRoot) {
+    const candidate = envRoot.endsWith(".js") || envRoot.endsWith(".mjs") || envRoot.endsWith(".cjs")
+      ? path.resolve(process.cwd(), envRoot)
+      : path.resolve(process.cwd(), envRoot, "tools/dist/lsc.js");
+    if (existsSync(candidate)) {
+      return { command: process.execPath, prefixArgs: [candidate] };
+    }
+  }
+
+  for (const base of [path.join(cwd, "package.json"), path.join(process.cwd(), "package.json"), import.meta.url]) {
+    try {
+      const req = createRequire(base);
+      const resolved = req.resolve("lemmascript/tools/dist/lsc.js");
+      return { command: process.execPath, prefixArgs: [resolved] };
+    } catch {
+      // try next resolution root
+    }
+  }
+
+  const pkgDir = path.dirname(fileURLToPath(import.meta.url));
+  for (const candidate of [
+    path.resolve(cwd, "LemmaScript/tools/dist/lsc.js"),
+    path.resolve(cwd, "../LemmaScript/tools/dist/lsc.js"),
+    path.resolve(pkgDir, "../../LemmaScript/tools/dist/lsc.js"),
+  ]) {
+    if (existsSync(candidate)) {
+      return { command: process.execPath, prefixArgs: [candidate] };
+    }
+  }
+
+  return { command: "lsc", prefixArgs: [] };
+}
+
+function invokeLsc(inv: LscInvocation, args: readonly string[], cwd: string) {
+  return spawnSync(inv.command, [...inv.prefixArgs, ...args], { cwd, encoding: "utf8" });
 }
 
 function errorReport(
@@ -179,14 +234,15 @@ function classifyStatus(
 /** Check all active `{:axiom}` declarations for a single LemmaScript TypeScript file. */
 export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileCheckReport {
   const absTs = path.resolve(tsPath);
-  const lscBin = opts.lscBin ?? process.env.LSC_BIN ?? "lsc";
   const cwd = path.dirname(absTs);
+  const lsc = resolveLsc(opts.lscBin, cwd);
+  const lscLabel = lsc.prefixArgs[0] ?? lsc.command;
   const configArgs = opts.configPath ? [`--config=${path.resolve(opts.configPath)}`] : [];
 
   // 1. Ask `lsc info --typed` for active axioms, companion paths, freshness hash, and verifier flags.
-  const infoRes = invokeLsc(lscBin, ["info", "--typed", ...configArgs, absTs], cwd);
+  const infoRes = invokeLsc(lsc, ["info", "--typed", ...configArgs, absTs], cwd);
   if (infoRes.error) {
-    return errorReport(absTs, `Failed to invoke lsc (${lscBin}): ${infoRes.error.message}`);
+    return errorReport(absTs, `Failed to invoke lsc (${lscLabel}): ${infoRes.error.message}`);
   }
   if (infoRes.status !== 0) {
     return errorReport(absTs, `lsc info --typed failed (exit ${infoRes.status}): ${(infoRes.stderr || infoRes.stdout).trim()}`);
@@ -236,7 +292,7 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
 
   if (!isFresh()) {
     if (opts.autoGen) {
-      const genRes = invokeLsc(lscBin, ["gen", "--backend=dafny", ...configArgs, absTs], cwd);
+      const genRes = invokeLsc(lsc, ["gen", "--backend=dafny", ...configArgs, absTs], cwd);
       if (genRes.status !== 0) {
         return errorReport(absTs, `lsc gen failed: ${(genRes.stderr || genRes.stdout).trim()}`, axioms, unprobedAxioms);
       }

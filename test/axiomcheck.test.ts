@@ -1,13 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkFile } from "../src/runner.ts";
+import { checkFile, resolveLsc } from "../src/runner.ts";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
-const LSC_BIN = path.resolve(REPO_ROOT, "../LemmaScript/tools/dist/lsc.js");
+const LSC_BIN = process.env.LEMMASCRIPT
+  ? path.resolve(process.env.LEMMASCRIPT, "tools/dist/lsc.js")
+  : path.resolve(REPO_ROOT, "../LemmaScript/tools/dist/lsc.js");
 const STRING_SPLIT_CODEC = path.resolve(REPO_ROOT, "../string-split-example-lemmascript/src/codec.ts");
 
 function withTempProject(run: (root: string) => void): void {
@@ -276,7 +278,7 @@ test("built-in axiomatic preambles (StringSplit, SeqSort, SeqSortBy, StringToLow
   });
 });
 
-test("#451 + #310: string-split-example-lemmascript has 0 axioms and 0 unprobedAxioms after dafny-preambles override", () => {
+test("#451 + #310: string-split-example-lemmascript has 0 axioms and 0 unprobedAxioms after dafny-preambles override", { skip: !existsSync(STRING_SPLIT_CODEC) }, () => {
   const report = checkFile(STRING_SPLIT_CODEC, { lscBin: LSC_BIN });
   assert.equal(report.error, undefined);
   assert.equal(report.ok, true);
@@ -385,5 +387,41 @@ test("#451 + #310: dafny-preambles override with class static {:axiom} or module
     assert.equal(cleanReport.ok, true);
     assert.equal(cleanReport.status, "no-contradiction-found");
     assert.deepEqual(cleanReport.unprobedAxioms, []);
+  });
+});
+
+test("resolveLsc supports explicit command/script, $LEMMASCRIPT checkout, and project-local node_modules", () => {
+  assert.deepEqual(resolveLsc("lsc"), { command: "lsc", prefixArgs: [] });
+  assert.deepEqual(resolveLsc(LSC_BIN), { command: process.execPath, prefixArgs: [LSC_BIN] });
+
+  withTempProject(root => {
+    const localLsc = path.join(root, "node_modules/lemmascript/tools/dist/lsc.js");
+    mkdirSync(path.dirname(localLsc), { recursive: true });
+    writeFileSync(
+      path.join(root, "node_modules/lemmascript/package.json"),
+      JSON.stringify({ name: "lemmascript", version: "0.6.20" }),
+    );
+    writeFileSync(localLsc, "// stub\n");
+
+    const prevLscBin = process.env.LSC_BIN;
+    const prevLemma = process.env.LEMMASCRIPT;
+    const prevLemmaRoot = process.env.LEMMASCRIPT_ROOT;
+    try {
+      delete process.env.LSC_BIN;
+      delete process.env.LEMMASCRIPT;
+      delete process.env.LEMMASCRIPT_ROOT;
+      const fromLocal = resolveLsc(undefined, root);
+      assert.equal(fromLocal.command, process.execPath);
+      assert.equal(realpathSync(fromLocal.prefixArgs[0]), realpathSync(localLsc));
+
+      process.env.LEMMASCRIPT = path.resolve(REPO_ROOT, "../LemmaScript");
+      const fromEnv = resolveLsc(undefined, root);
+      assert.equal(fromEnv.command, process.execPath);
+      assert.equal(realpathSync(fromEnv.prefixArgs[0]), realpathSync(LSC_BIN));
+    } finally {
+      if (prevLscBin !== undefined) process.env.LSC_BIN = prevLscBin; else delete process.env.LSC_BIN;
+      if (prevLemma !== undefined) process.env.LEMMASCRIPT = prevLemma; else delete process.env.LEMMASCRIPT;
+      if (prevLemmaRoot !== undefined) process.env.LEMMASCRIPT_ROOT = prevLemmaRoot; else delete process.env.LEMMASCRIPT_ROOT;
+    }
   });
 });

@@ -1,19 +1,56 @@
 {
   "name": "lemmascript-axiomcheck",
   "version": "0.1.0",
-  "description": "Consistency checker for LemmaScript Dafny {:axiom} declarations (externs, built-in preambles, and dafny-preambles overrides).",
-  "type": "module",
+  "description": "Experimental consistency diagnostic for LemmaScript Dafny {:axiom} declarations (externs, built-in preambles, and dafny-preambles overrides).",
+  "author": "midspiral <hello@midspiral.com>",
   "license": "MIT",
+  "homepage": "https://github.com/midspiral/lemmascript-axiomcheck#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/midspiral/lemmascript-axiomcheck.git"
+  },
+  "bugs": {
+    "url": "https://github.com/midspiral/lemmascript-axiomcheck/issues"
+  },
+  "type": "module",
   "engines": {
     "node": ">=22"
   },
   "bin": {
-    "lemmascript-axiomcheck": "dist/src/cli.js"
+    "lemmascript-axiomcheck": "dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./cli": {
+      "types": "./dist/cli.d.ts",
+      "default": "./dist/cli.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "test:package": "npm run build && node scripts/package-smoke.mjs",
+    "prepublishOnly": "npm run typecheck && npm run test:package"
+  },
+  "peerDependencies": {
+    "lemmascript": ">=0.6.20"
+  },
+  "peerDependenciesMeta": {
+    "lemmascript": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/node": "^25.5.0",
