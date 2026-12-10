@@ -1,5 +1,5 @@
 /**
- * Subset of `lsc info --typed` JSON consumed by `lemmascript-axiomcheck`.
+ * Subset of `lsc info --typed --axioms` JSON consumed by `lemmascript-axiomcheck`.
  * Zero imports from LemmaScript internals — talks solely over the CLI contract.
  */
 

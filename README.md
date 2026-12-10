@@ -33,7 +33,7 @@ With no file arguments, reads entries from `LemmaScript-files.txt`.
 
 ## How it works
 
-1. Calls `lsc info --typed <file.ts>` to read:
+1. Calls `lsc info --typed --axioms <file.ts>` to read:
    - `dafny.axioms` — structured Dafny signatures and `requires` for every emitted `//@ extern` (including lifted cross-file contracts) and active built-in axiomatic preamble (`StringSplit`, `SeqSort`, `SeqSortBy`, `StringToLower`, `StringToUpper`).
    - `dafny.unprobedAxioms` — file/line locations of any `{:axiom}` or `@Axiom` tokens inside user `dafny-preambles` overrides (reported as an explicit `incomplete-coverage` failure rather than attempting to parse arbitrary Dafny or silently reporting zero axioms).
    - `dafny.genPath`, `dafny.genHash`, `dafny.dfyPath`, and `dafny.verifyFlags`.

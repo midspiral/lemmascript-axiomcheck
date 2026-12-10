@@ -239,20 +239,20 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
   const lscLabel = lsc.prefixArgs[0] ?? lsc.command;
   const configArgs = opts.configPath ? [`--config=${path.resolve(opts.configPath)}`] : [];
 
-  // 1. Ask `lsc info --typed` for active axioms, companion paths, freshness hash, and verifier flags.
-  const infoRes = invokeLsc(lsc, ["info", "--typed", ...configArgs, absTs], cwd);
+  // 1. Ask `lsc info --typed --axioms` for active axioms, companion paths, freshness hash, and verifier flags.
+  const infoRes = invokeLsc(lsc, ["info", "--typed", "--axioms", ...configArgs, absTs], cwd);
   if (infoRes.error) {
     return errorReport(absTs, `Failed to invoke lsc (${lscLabel}): ${infoRes.error.message}`);
   }
   if (infoRes.status !== 0) {
-    return errorReport(absTs, `lsc info --typed failed (exit ${infoRes.status}): ${(infoRes.stderr || infoRes.stdout).trim()}`);
+    return errorReport(absTs, `lsc info --typed --axioms failed (exit ${infoRes.status}): ${(infoRes.stderr || infoRes.stdout).trim()}`);
   }
 
   let info: TypedInfoOutput;
   try {
     info = JSON.parse(infoRes.stdout) as TypedInfoOutput;
   } catch (err) {
-    return errorReport(absTs, `Invalid JSON from lsc info --typed: ${err instanceof Error ? err.message : String(err)}`);
+    return errorReport(absTs, `Invalid JSON from lsc info --typed --axioms: ${err instanceof Error ? err.message : String(err)}`);
   }
 
   if (info.dafny?.error) {
@@ -266,7 +266,7 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
     !info.dafny.dfyPath ||
     !info.dafny.verifyFlags
   ) {
-    return errorReport(absTs, "lsc info --typed did not include dafny.axioms/genPath/genHash/dfyPath/verifyFlags; upgrade lsc");
+    return errorReport(absTs, "lsc info --typed --axioms did not include dafny.axioms/genPath/genHash/dfyPath/verifyFlags; upgrade lsc");
   }
 
   const axioms = info.dafny.axioms;

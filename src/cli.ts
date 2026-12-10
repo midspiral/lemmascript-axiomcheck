@@ -2,7 +2,7 @@
 /**
  * lemmascript-axiomcheck — experimental consistency diagnostic for LemmaScript Dafny {:axiom}s.
  *
- * Consumes `lsc info --typed` and probes every active `{:axiom}` (externs,
+ * Consumes `lsc info --typed --axioms` and probes every active `{:axiom}` (externs,
  * built-in preambles, and `dafny-preambles` overrides) with Dafny `ensures false`
  * symbolic and edge-value probes. Any probe that verifies indicates an
  * unsatisfiable axiom under the active verification model.
