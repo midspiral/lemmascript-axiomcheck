@@ -340,7 +340,29 @@ test("#451 + #310: dafny-preambles override with class static {:axiom} or module
     assert.equal(modReport.unprobedAxioms.length, 1);
     assert.equal(modReport.unprobedAxioms[0].line, 3);
 
-    // Case 3: axiom-free override passes with 0 axioms and 0 unprobedAxioms.
+    // Case 3: transitive include separated by block comment or newline containing an {:axiom} is caught.
+    writeFileSync(path.join(root, "dafny", "core.dfy"), [
+      "function {:axiom} BadCore(): seq<string> ensures false",
+      "",
+    ].join("\n"));
+    for (const includeStmt of [
+      'include /* model definitions */ "core.dfy"',
+      'include\n  "core.dfy"',
+    ]) {
+      writeFileSync(path.join(root, "dafny", "custom-split.dfy"), [
+        includeStmt,
+        "function StringSplit(s: string, d: string): seq<string> requires |d| > 0 { BadCore() }",
+        "",
+      ].join("\n"));
+      const transReport = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+      assert.equal(transReport.error, undefined);
+      assert.equal(transReport.ok, false);
+      assert.equal(transReport.status, "incomplete-coverage");
+      assert.equal(transReport.unprobedAxioms.length, 1);
+      assert.equal(transReport.unprobedAxioms[0].file, path.join(root, "dafny", "core.dfy"));
+    }
+
+    // Case 4: axiom-free override passes with 0 axioms and 0 unprobedAxioms.
     writeFileSync(path.join(root, "dafny", "custom-split.dfy"), [
       "function StringSplit(s: string, d: string): seq<string> requires |d| > 0 { [s] }",
       "",
