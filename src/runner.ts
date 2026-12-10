@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { generateProbes, PROBE_PREFIX, renderProbeFile } from "./probes.ts";
-import type { AxiomFinding, FileCheckReport, GeneratedProbe, TypedInfoOutput } from "./types.ts";
+import type { AxiomFinding, DafnyAxiomInfo, FileCheckReport, GeneratedProbe, ReportStatus, TypedInfoOutput } from "./types.ts";
 
 export interface CheckFileOptions {
   /** Command/path used to invoke `lsc` (default: `"lsc"`). */
@@ -14,8 +15,14 @@ export interface CheckFileOptions {
   readonly edgeValues?: boolean;
   /** Per-probe Dafny verification time limit in seconds (default: `10`). */
   readonly timeLimit?: number;
-  /** Run `lsc gen --backend=dafny` first if neither `.dfy.gen` nor `.dfy` exists (default: `false`). */
+  /** Run `lsc gen --backend=dafny` whenever `.dfy.gen` is absent or stale (default: `false`). */
   readonly autoGen?: boolean;
+}
+
+const TIMEOUT_OUTCOMES = new Set(["TimeOut", "OutOfResource", "OutOfMemory"]);
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
 }
 
 function resolveLscBin(raw: string): string {
@@ -31,18 +38,40 @@ function invokeLsc(lscBin: string, args: readonly string[], cwd: string) {
   return spawnSync(resolved, [...args], { cwd, encoding: "utf8" });
 }
 
+function errorReport(
+  file: string,
+  error: string,
+  axioms: readonly DafnyAxiomInfo[] = [],
+  targetDfy: string | null = null,
+  probesRun = 0,
+): FileCheckReport {
+  return {
+    file,
+    targetDfy,
+    axioms,
+    probesRun,
+    probesTimedOut: 0,
+    status: "error",
+    findings: [],
+    ok: false,
+    error,
+  };
+}
+
 /**
- * Parse Dafny `--log-format text` output into a map from member name to whether
- * every reported check (`correctness`, `well-formedness`) had outcome `Correct`.
+ * Parse Dafny `--log-format text` output into per-member verification outcomes.
  */
-export function parseDafnyTextLog(text: string): Map<string, { allCorrect: boolean; outcomes: string[] }> {
-  const results = new Map<string, { allCorrect: boolean; outcomes: string[] }>();
+export function parseDafnyTextLog(
+  text: string,
+): Map<string, { allCorrect: boolean; timedOut: boolean; outcomes: string[] }> {
+  const results = new Map<string, { allCorrect: boolean; timedOut: boolean; outcomes: string[] }>();
   for (const m of text.matchAll(/^Results for (.+?) \([a-z-]+\)\r?\n\s+Overall outcome: (\S+)/gm)) {
     const name = m[1];
     const outcome = m[2];
-    const entry = results.get(name) ?? { allCorrect: true, outcomes: [] };
+    const entry = results.get(name) ?? { allCorrect: true, timedOut: false, outcomes: [] };
     entry.outcomes.push(outcome);
     if (outcome !== "Correct") entry.allCorrect = false;
+    if (TIMEOUT_OUTCOMES.has(outcome)) entry.timedOut = true;
     results.set(name, entry);
   }
   return results;
@@ -53,21 +82,27 @@ function formatWitness(witness: Record<string, string>): string {
 }
 
 /**
- * Interpret per-probe Dafny outcomes into axiom consistency findings.
- * A probe whose outcome is `Correct` proved `ensures false` -> contradiction!
+ * Interpret per-probe Dafny outcomes into axiom findings.
+ * - A `requires` probe that verifies (`Correct`) shows a vacuous precondition
+ *   (empty input domain — logically consistent, but usually a spec mistake).
+ * - A `symbolic` or `edge` call probe that verifies (`Correct`) proves a
+ *   genuine contradiction from the axiom's `ensures`.
+ * - Failed or timed-out probes are inconclusive (no contradiction found).
  */
 export function analyzeProbeResults(
   probes: readonly GeneratedProbe[],
-  results: ReadonlyMap<string, { allCorrect: boolean; outcomes: string[] }>,
-): AxiomFinding[] {
+  results: ReadonlyMap<string, { allCorrect: boolean; timedOut: boolean; outcomes: string[] }>,
+): { findings: AxiomFinding[]; probesTimedOut: number } {
   const provedFalse = new Set<string>();
-  for (const [member, entry] of results.entries()) {
-    if (entry.outcomes.length > 0 && entry.allCorrect) {
-      provedFalse.add(member);
-    }
+  let probesTimedOut = 0;
+  for (const probe of probes) {
+    const entry = results.get(probe.id);
+    if (!entry || entry.outcomes.length === 0) continue;
+    if (entry.allCorrect) provedFalse.add(probe.id);
+    else if (entry.timedOut) probesTimedOut++;
   }
 
-  // Group probes by axiom index (preserving probe order).
+  // Group probes by axiom (preserving probe order).
   const byAxiom = new Map<string, GeneratedProbe[]>();
   for (const probe of probes) {
     const key = `${probe.axiom.source}:${probe.axiom.name}:${probe.axiom.file ?? ""}`;
@@ -80,15 +115,15 @@ export function analyzeProbeResults(
   for (const group of byAxiom.values()) {
     const reqProbe = group.find(p => p.probeKind === "requires");
     const symProbe = group.find(p => p.probeKind === "symbolic");
-    const reqContradiction = reqProbe !== undefined && provedFalse.has(reqProbe.id);
+    const reqVacuous = reqProbe !== undefined && provedFalse.has(reqProbe.id);
     const symContradiction = symProbe !== undefined && provedFalse.has(symProbe.id);
 
-    if (reqContradiction) {
+    if (reqVacuous) {
       findings.push({
-        kind: "unsatisfiable-requires",
+        kind: "vacuous-requires",
         axiom: reqProbe.axiom,
         probeId: reqProbe.id,
-        message: `${reqProbe.axiom.source} '${reqProbe.axiom.name}': requires clauses are unsatisfiable under the active model`,
+        message: `${reqProbe.axiom.source} '${reqProbe.axiom.name}': vacuous preconditions (requires clauses are unsatisfiable under the active model; input domain is empty)`,
       });
       continue;
     }
@@ -98,7 +133,7 @@ export function analyzeProbeResults(
         kind: "unsatisfiable-ensures",
         axiom: symProbe.axiom,
         probeId: symProbe.id,
-        message: `${symProbe.axiom.source} '${symProbe.axiom.name}': ensures are unsatisfiable under the active model`,
+        message: `${symProbe.axiom.source} '${symProbe.axiom.name}': contradiction found (ensures are unsatisfiable under the active model)`,
       });
       continue;
     }
@@ -112,13 +147,19 @@ export function analyzeProbeResults(
         axiom: edge.axiom,
         probeId: edge.id,
         witness: edge.witness,
-        message: `${edge.axiom.source} '${edge.axiom.name}': ensures are unsatisfiable at (${w}) under the active model`,
+        message: `${edge.axiom.source} '${edge.axiom.name}': contradiction found at (${w}) (ensures are unsatisfiable under the active model)`,
       });
       break;
     }
   }
 
-  return findings;
+  return { findings, probesTimedOut };
+}
+
+function classifyStatus(findings: readonly AxiomFinding[]): ReportStatus {
+  if (findings.some(f => f.kind !== "vacuous-requires")) return "contradiction-found";
+  if (findings.length > 0) return "vacuous-requires";
+  return "no-contradiction-found";
 }
 
 /** Check all active `{:axiom}` declarations for a single LemmaScript TypeScript file. */
@@ -128,68 +169,34 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
   const cwd = path.dirname(absTs);
   const configArgs = opts.configPath ? [`--config=${path.resolve(opts.configPath)}`] : [];
 
-  // 1. Ask `lsc info --typed` for active axioms, companion paths, and verifier flags.
+  // 1. Ask `lsc info --typed` for active axioms, companion paths, freshness hash, and verifier flags.
   const infoRes = invokeLsc(lscBin, ["info", "--typed", ...configArgs, absTs], cwd);
   if (infoRes.error) {
-    return {
-      file: absTs,
-      targetDfy: null,
-      axioms: [],
-      probesRun: 0,
-      findings: [],
-      ok: false,
-      error: `Failed to invoke lsc (${lscBin}): ${infoRes.error.message}`,
-    };
+    return errorReport(absTs, `Failed to invoke lsc (${lscBin}): ${infoRes.error.message}`);
   }
   if (infoRes.status !== 0) {
-    return {
-      file: absTs,
-      targetDfy: null,
-      axioms: [],
-      probesRun: 0,
-      findings: [],
-      ok: false,
-      error: `lsc info --typed failed (exit ${infoRes.status}): ${(infoRes.stderr || infoRes.stdout).trim()}`,
-    };
+    return errorReport(absTs, `lsc info --typed failed (exit ${infoRes.status}): ${(infoRes.stderr || infoRes.stdout).trim()}`);
   }
 
   let info: TypedInfoOutput;
   try {
     info = JSON.parse(infoRes.stdout) as TypedInfoOutput;
   } catch (err) {
-    return {
-      file: absTs,
-      targetDfy: null,
-      axioms: [],
-      probesRun: 0,
-      findings: [],
-      ok: false,
-      error: `Invalid JSON from lsc info --typed: ${err instanceof Error ? err.message : String(err)}`,
-    };
+    return errorReport(absTs, `Invalid JSON from lsc info --typed: ${err instanceof Error ? err.message : String(err)}`);
   }
 
   if (info.dafny?.error) {
-    return {
-      file: absTs,
-      targetDfy: null,
-      axioms: [],
-      probesRun: 0,
-      findings: [],
-      ok: false,
-      error: `Dafny info error: ${info.dafny.error}`,
-    };
+    return errorReport(absTs, `Dafny info error: ${info.dafny.error}`);
   }
 
-  if (!Array.isArray(info.dafny?.axioms) || !info.dafny.genPath || !info.dafny.dfyPath || !info.dafny.verifyFlags) {
-    return {
-      file: absTs,
-      targetDfy: null,
-      axioms: [],
-      probesRun: 0,
-      findings: [],
-      ok: false,
-      error: "lsc info --typed did not include dafny.axioms/genPath/dfyPath/verifyFlags; upgrade lsc",
-    };
+  if (
+    !Array.isArray(info.dafny?.axioms) ||
+    !info.dafny.genPath ||
+    !info.dafny.genHash ||
+    !info.dafny.dfyPath ||
+    !info.dafny.verifyFlags
+  ) {
+    return errorReport(absTs, "lsc info --typed did not include dafny.axioms/genPath/genHash/dfyPath/verifyFlags; upgrade lsc");
   }
 
   const axioms = info.dafny.axioms;
@@ -199,42 +206,35 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
       targetDfy: existsSync(info.dafny.genPath) ? info.dafny.genPath : existsSync(info.dafny.dfyPath) ? info.dafny.dfyPath : null,
       axioms: [],
       probesRun: 0,
+      probesTimedOut: 0,
+      status: "no-contradiction-found",
       findings: [],
       ok: true,
     };
   }
 
-  // 2. Locate the emitted Dafny companion (prefer `.dfy.gen` so unfinished `.dfy` proofs
-  //    don't block axiom checking; optionally run `lsc gen` if requested).
-  let targetDfy: string | null = null;
-  if (existsSync(info.dafny.genPath)) targetDfy = info.dafny.genPath;
-  else if (existsSync(info.dafny.dfyPath)) targetDfy = info.dafny.dfyPath;
-  else if (opts.autoGen) {
-    const genRes = invokeLsc(lscBin, ["gen", "--backend=dafny", ...configArgs, absTs], cwd);
-    if (genRes.status !== 0) {
-      return {
-        file: absTs,
-        targetDfy: null,
-        axioms,
-        probesRun: 0,
-        findings: [],
-        ok: false,
-        error: `lsc gen failed: ${(genRes.stderr || genRes.stdout).trim()}`,
-      };
-    }
-    if (existsSync(info.dafny.genPath)) targetDfy = info.dafny.genPath;
-  }
+  // 2. Ensure `.dfy.gen` exists and matches the current TypeScript emission (`genHash`).
+  const genPath = info.dafny.genPath;
+  const isFresh = () => existsSync(genPath) && sha256(readFileSync(genPath, "utf8")) === info.dafny.genHash;
 
-  if (!targetDfy) {
-    return {
-      file: absTs,
-      targetDfy: null,
-      axioms,
-      probesRun: 0,
-      findings: [],
-      ok: false,
-      error: `Generated Dafny artifact not found (${info.dafny.genPath}); run \`lsc gen\` or pass --gen`,
-    };
+  if (!isFresh()) {
+    if (opts.autoGen) {
+      const genRes = invokeLsc(lscBin, ["gen", "--backend=dafny", ...configArgs, absTs], cwd);
+      if (genRes.status !== 0) {
+        return errorReport(absTs, `lsc gen failed: ${(genRes.stderr || genRes.stdout).trim()}`, axioms);
+      }
+      if (!isFresh()) {
+        return errorReport(absTs, `Generated Dafny artifact (${genPath}) still does not match emitted hash after lsc gen`, axioms);
+      }
+    } else if (!existsSync(genPath)) {
+      return errorReport(absTs, `Generated Dafny artifact not found (${genPath}); run \`lsc gen\` or pass --gen`, axioms);
+    } else {
+      return errorReport(
+        absTs,
+        `Stale generated Dafny artifact (${genPath} does not match current TypeScript); run \`lsc gen\`/\`lsc regen\` or pass --gen`,
+        axioms,
+      );
+    }
   }
 
   // 3. Emit probes into a temporary `.dfy` file and run Dafny only on `AxiomProbe_*`.
@@ -243,7 +243,7 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
   try {
     const probePath = path.join(tempDir, "probes.dfy");
     const logPath = path.join(tempDir, "results.txt");
-    writeFileSync(probePath, renderProbeFile(targetDfy, probes));
+    writeFileSync(probePath, renderProbeFile(genPath, probes));
 
     const timeLimit = opts.timeLimit ?? 10;
     const dafnyArgs = [
@@ -259,50 +259,41 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
 
     const dafnyRes = spawnSync("dafny", dafnyArgs, { cwd: tempDir, encoding: "utf8" });
     if (dafnyRes.error) {
-      return {
-        file: absTs,
-        targetDfy,
-        axioms,
-        probesRun: probes.length,
-        findings: [],
-        ok: false,
-        error: `Failed to run dafny: ${dafnyRes.error.message}`,
-      };
+      return errorReport(absTs, `Failed to run dafny: ${dafnyRes.error.message}`, axioms, genPath, probes.length);
     }
 
     // Fail closed if Dafny failed to parse or resolve the probe file (no results log).
     if (!existsSync(logPath)) {
-      return {
-        file: absTs,
-        targetDfy,
+      return errorReport(
+        absTs,
+        `Dafny failed before verification (exit ${dafnyRes.status}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}`,
         axioms,
-        probesRun: probes.length,
-        findings: [],
-        ok: false,
-        error: `Dafny failed before verification (exit ${dafnyRes.status}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}`,
-      };
+        genPath,
+        probes.length,
+      );
     }
 
     const logText = readFileSync(logPath, "utf8");
     const results = parseDafnyTextLog(logText);
     if (results.size === 0) {
-      return {
-        file: absTs,
-        targetDfy,
+      return errorReport(
+        absTs,
+        `Dafny produced no probe results (exit ${dafnyRes.status}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}`,
         axioms,
-        probesRun: probes.length,
-        findings: [],
-        ok: false,
-        error: `Dafny produced no probe results (exit ${dafnyRes.status}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}`,
-      };
+        genPath,
+        probes.length,
+      );
     }
 
-    const findings = analyzeProbeResults(probes, results);
+    const { findings, probesTimedOut } = analyzeProbeResults(probes, results);
+    const status = classifyStatus(findings);
     return {
       file: absTs,
-      targetDfy,
+      targetDfy: genPath,
       axioms,
       probesRun: probes.length,
+      probesTimedOut,
+      status,
       findings,
       ok: findings.length === 0,
     };

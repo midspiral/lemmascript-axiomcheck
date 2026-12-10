@@ -160,7 +160,7 @@ test("impure method {:axiom} contradiction is caught while sound twin passes", (
   });
 });
 
-test("unsatisfiable requires is distinguished from unsatisfiable ensures", () => {
+test("vacuous requires is distinguished from contradictory ensures", () => {
   withTempProject(root => {
     const tsPath = path.join(root, "bad-req.ts");
     writeFileSync(tsPath, [
@@ -177,7 +177,76 @@ test("unsatisfiable requires is distinguished from unsatisfiable ensures", () =>
     const report = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
     assert.equal(report.error, undefined);
     assert.equal(report.ok, false);
-    assert.equal(report.findings[0].kind, "unsatisfiable-requires");
+    assert.equal(report.status, "vacuous-requires");
+    assert.equal(report.findings[0].kind, "vacuous-requires");
+  });
+});
+
+test("stale .dfy.gen is rejected without --gen and regenerated under --gen", () => {
+  withTempProject(root => {
+    const tsPath = path.join(root, "stale.ts");
+    // Start with a consistent extern and generate its `.dfy.gen`.
+    writeFileSync(tsPath, [
+      "//@ backend dafny",
+      "export function ext(x: number): number {",
+      "  //@ extern",
+      "  //@ requires x >= 0",
+      "  //@ ensures \\result >= x",
+      "  return x;",
+      "}",
+      "",
+    ].join("\n"));
+
+    const first = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(first.ok, true);
+    assert.equal(first.status, "no-contradiction-found");
+
+    // Mutate TypeScript to make the extern contradictory WITHOUT regenerating `.dfy.gen`.
+    writeFileSync(tsPath, [
+      "//@ backend dafny",
+      "export function ext(x: number): number {",
+      "  //@ extern",
+      "  //@ requires x >= 0",
+      "  //@ ensures \\result > x && \\result < x",
+      "  return x;",
+      "}",
+      "",
+    ].join("\n"));
+
+    // Without --gen: must reject the stale `.dfy.gen` rather than silently reporting OK.
+    const stale = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: false });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.status, "error");
+    assert.match(stale.error ?? "", /Stale generated Dafny artifact/);
+
+    // With --gen: must regenerate `.dfy.gen` and catch the contradiction.
+    const refreshed = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(refreshed.error, undefined);
+    assert.equal(refreshed.ok, false);
+    assert.equal(refreshed.status, "contradiction-found");
+    assert.equal(refreshed.findings[0].kind, "unsatisfiable-ensures");
+  });
+});
+
+test("whitespace inside string literals in requires is preserved (no false vacuous-requires)", () => {
+  withTempProject(root => {
+    const tsPath = path.join(root, "spaces.ts");
+    writeFileSync(tsPath, [
+      "//@ backend dafny",
+      "export function keepTwoSpaces(s: string): number {",
+      "  //@ extern",
+      '  //@ requires s === "a  b" && s !== "a b"',
+      "  //@ ensures \\result === s.length",
+      "  return s.length;",
+      "}",
+      "",
+    ].join("\n"));
+
+    const report = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(report.error, undefined);
+    assert.equal(report.ok, true, JSON.stringify(report.findings));
+    assert.equal(report.status, "no-contradiction-found");
+    assert.equal(report.probesTimedOut, 0);
   });
 });
 

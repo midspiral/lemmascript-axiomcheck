@@ -77,13 +77,22 @@ function main() {
     console.log(JSON.stringify(reports, null, 2));
   } else {
     for (const r of reports) {
+      const timeoutNote = r.probesTimedOut > 0 ? `, ${r.probesTimedOut} timed out (inconclusive)` : "";
       if (r.error) {
         console.error(`ERROR ${r.file}: ${r.error}`);
       } else if (r.findings.length > 0) {
-        console.error(`FAIL ${r.file}: ${r.findings.length} inconsistent axiom(s) (${r.axioms.length} axioms, ${r.probesRun} probes)`);
+        const contradictions = r.findings.filter(f => f.kind !== "vacuous-requires").length;
+        const vacuous = r.findings.filter(f => f.kind === "vacuous-requires").length;
+        const summary = [
+          contradictions > 0 ? `${contradictions} contradiction(s)` : "",
+          vacuous > 0 ? `${vacuous} vacuous precondition(s)` : "",
+        ].filter(Boolean).join(", ");
+        console.error(`FAIL ${r.file}: ${summary} (${r.axioms.length} axioms, ${r.probesRun} probes${timeoutNote})`);
         for (const f of r.findings) console.error(`  - ${f.message}`);
+      } else if (r.axioms.length === 0) {
+        console.log(`OK ${r.file}: 0 axioms (nothing to probe)`);
       } else {
-        console.log(`OK ${r.file}: ${r.axioms.length} axiom(s), ${r.probesRun} probe(s), 0 contradictions`);
+        console.log(`OK ${r.file}: ${r.axioms.length} axiom(s), ${r.probesRun} probe(s) — no contradiction found${timeoutNote}`);
       }
     }
   }

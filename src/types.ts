@@ -26,6 +26,7 @@ export interface DafnyAxiomInfo {
 export interface TypedInfoDafny {
   readonly emittedNames?: Record<string, string>;
   readonly genPath?: string;
+  readonly genHash?: string;
   readonly dfyPath?: string;
   readonly verifyFlags?: readonly string[];
   readonly axioms?: readonly DafnyAxiomInfo[];
@@ -51,7 +52,7 @@ export interface GeneratedProbe {
 }
 
 export type FindingKind =
-  | "unsatisfiable-requires"
+  | "vacuous-requires"
   | "unsatisfiable-ensures"
   | "unsatisfiable-ensures-at-edge";
 
@@ -63,11 +64,19 @@ export interface AxiomFinding {
   readonly message: string;
 }
 
+export type ReportStatus =
+  | "no-contradiction-found"
+  | "vacuous-requires"
+  | "contradiction-found"
+  | "error";
+
 export interface FileCheckReport {
   readonly file: string;
   readonly targetDfy: string | null;
   readonly axioms: readonly DafnyAxiomInfo[];
   readonly probesRun: number;
+  readonly probesTimedOut: number;
+  readonly status: ReportStatus;
   readonly findings: readonly AxiomFinding[];
   readonly ok: boolean;
   readonly error?: string;
