@@ -370,16 +370,20 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
       return errorReport(absTs, `Failed to run dafny: ${dafnyRes.error.message}`, axioms, unprobedAxioms, targetDfy, 0);
     }
 
-    // Fail closed with `not-probed` if Dafny could not parse/resolve the probe file before verification.
+    // Dafny exit code 2 is specifically parse/resolution/typecheck failure (`not-probed`);
+    // crashes/signals (`status === null`), CLI/internal errors, and unexplained empty logs stay `error`.
+    const exitLabel = dafnyRes.signal ? `signal ${dafnyRes.signal}` : `exit ${dafnyRes.status}`;
+    const isResolveFailure = dafnyRes.status === 2;
+
     if (!existsSync(logPath)) {
       return errorReport(
         absTs,
-        `Dafny failed before verification (exit ${dafnyRes.status}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}${staleDfyNote}`,
+        `Dafny failed before verification (${exitLabel}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}${isResolveFailure ? staleDfyNote : ""}`,
         axioms,
         unprobedAxioms,
         targetDfy,
         0,
-        "not-probed",
+        isResolveFailure ? "not-probed" : "error",
       );
     }
 
@@ -388,12 +392,12 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
     if (results.size === 0) {
       return errorReport(
         absTs,
-        `Dafny produced no probe results (exit ${dafnyRes.status}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}${staleDfyNote}`,
+        `Dafny produced no probe results (${exitLabel}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}${isResolveFailure ? staleDfyNote : ""}`,
         axioms,
         unprobedAxioms,
         targetDfy,
         0,
-        "not-probed",
+        isResolveFailure ? "not-probed" : "error",
       );
     }
 

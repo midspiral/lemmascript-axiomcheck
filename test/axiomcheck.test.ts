@@ -564,3 +564,26 @@ test("probing .dfy with --verify-included-files still filters verification stric
     assert.deepEqual(report.axioms.map(a => a.name), ["ext"]);
   });
 });
+
+test("Dafny crash or invalid CLI failure reports error, not not-probed", () => {
+  withTempProject(root => {
+    const tsPath = path.join(root, "crash.ts");
+    writeFileSync(tsPath, [
+      "//@ backend dafny",
+      "export function ext(n: number): number {",
+      "  //@ extern",
+      "  //@ requires n >= 0",
+      "  //@ ensures \\result >= n",
+      "  return n;",
+      "}",
+      "",
+    ].join("\n"));
+
+    // Overflowing --verification-time-limit triggers a Dafny internal error / signal (not exit code 2).
+    const report = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true, timeLimit: 2147483648 });
+    assert.equal(report.ok, false);
+    assert.equal(report.status, "error");
+    assert.equal(report.probesRun, 0);
+    assert.match(report.error ?? "", /Dafny (failed before verification|produced no probe results)/);
+  });
+});
