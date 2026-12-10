@@ -414,10 +414,14 @@ test("resolveLsc supports explicit command/script, $LEMMASCRIPT checkout, and pr
       assert.equal(fromLocal.command, process.execPath);
       assert.equal(realpathSync(fromLocal.prefixArgs[0]), realpathSync(localLsc));
 
-      process.env.LEMMASCRIPT = path.resolve(REPO_ROOT, "../LemmaScript");
+      const fakeCheckout = path.join(root, "fake-lemmascript");
+      const fakeCheckoutLsc = path.join(fakeCheckout, "tools/dist/lsc.js");
+      mkdirSync(path.dirname(fakeCheckoutLsc), { recursive: true });
+      writeFileSync(fakeCheckoutLsc, "// stub checkout lsc\n");
+      process.env.LEMMASCRIPT = fakeCheckout;
       const fromEnv = resolveLsc(undefined, root);
       assert.equal(fromEnv.command, process.execPath);
-      assert.equal(realpathSync(fromEnv.prefixArgs[0]), realpathSync(LSC_BIN));
+      assert.equal(realpathSync(fromEnv.prefixArgs[0]), realpathSync(fakeCheckoutLsc));
     } finally {
       if (prevLscBin !== undefined) process.env.LSC_BIN = prevLscBin; else delete process.env.LSC_BIN;
       if (prevLemma !== undefined) process.env.LEMMASCRIPT = prevLemma; else delete process.env.LEMMASCRIPT;
