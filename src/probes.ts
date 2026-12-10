@@ -36,7 +36,7 @@ function callStatement(axiom: DafnyAxiomInfo, argExprs: readonly string[]): stri
     ? `<${axiom.typeParams.map(bareTypeParam).join(", ")}>`
     : "";
   const call = `${axiom.name}${typeArgs}(${argExprs.join(", ")})`;
-  if (axiom.kind === "function" || axiom.kind === "predicate") {
+  if (axiom.kind === "function") {
     return `var _ := ${call};`;
   }
   if (axiom.returns.length === 0) {

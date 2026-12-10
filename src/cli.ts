@@ -78,21 +78,29 @@ function main() {
   } else {
     for (const r of reports) {
       const timeoutNote = r.probesTimedOut > 0 ? `, ${r.probesTimedOut} timed out (inconclusive)` : "";
+      const unprobedNote = r.unprobedAxioms.length > 0
+        ? `, ${r.unprobedAxioms.length} unprobed override axiom(s)`
+        : "";
       if (r.error) {
         console.error(`ERROR ${r.file}: ${r.error}`);
-      } else if (r.findings.length > 0) {
+      } else if (r.findings.length > 0 || r.unprobedAxioms.length > 0) {
         const contradictions = r.findings.filter(f => f.kind !== "vacuous-requires").length;
         const vacuous = r.findings.filter(f => f.kind === "vacuous-requires").length;
         const summary = [
           contradictions > 0 ? `${contradictions} contradiction(s)` : "",
           vacuous > 0 ? `${vacuous} vacuous precondition(s)` : "",
+          r.unprobedAxioms.length > 0 ? `${r.unprobedAxioms.length} unprobed override axiom(s)` : "",
         ].filter(Boolean).join(", ");
-        console.error(`FAIL ${r.file}: ${summary} (${r.axioms.length} axioms, ${r.probesRun} probes${timeoutNote})`);
+        console.error(`FAIL ${r.file}: ${summary} (${r.axioms.length} probed axiom(s), ${r.probesRun} probes${timeoutNote})`);
         for (const f of r.findings) console.error(`  - ${f.message}`);
+        for (const u of r.unprobedAxioms) {
+          const where = u.file ? `${u.file}:${u.line}` : `inline preamble '${u.preamble}' line ${u.line}`;
+          console.error(`  - unprobed {:axiom}/@Axiom in dafny-preambles override (${where}); audit with \`dafny audit\``);
+        }
       } else if (r.axioms.length === 0) {
         console.log(`OK ${r.file}: 0 axioms (nothing to probe)`);
       } else {
-        console.log(`OK ${r.file}: ${r.axioms.length} axiom(s), ${r.probesRun} probe(s) — no contradiction found${timeoutNote}`);
+        console.log(`OK ${r.file}: ${r.axioms.length} axiom(s), ${r.probesRun} probe(s) — no contradiction found${timeoutNote}${unprobedNote}`);
       }
     }
   }

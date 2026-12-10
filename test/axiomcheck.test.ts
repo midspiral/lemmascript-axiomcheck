@@ -276,15 +276,17 @@ test("built-in axiomatic preambles (StringSplit, SeqSort, SeqSortBy, StringToLow
   });
 });
 
-test("#451 + #310: string-split-example-lemmascript has 0 axioms after dafny-preambles override", () => {
+test("#451 + #310: string-split-example-lemmascript has 0 axioms and 0 unprobedAxioms after dafny-preambles override", () => {
   const report = checkFile(STRING_SPLIT_CODEC, { lscBin: LSC_BIN });
   assert.equal(report.error, undefined);
   assert.equal(report.ok, true);
+  assert.equal(report.status, "no-contradiction-found");
   assert.deepEqual(report.axioms, []);
+  assert.deepEqual(report.unprobedAxioms, []);
   assert.equal(report.probesRun, 0);
 });
 
-test("#451 + #310: catches contradictory {:axiom} inside a dafny-preambles include override with proof-dir", () => {
+test("#451 + #310: dafny-preambles override with class static {:axiom} or module-local type reports incomplete-coverage (never silently 0)", () => {
   withTempProject(root => {
     mkdirSync(path.join(root, "dafny"));
     mkdirSync(path.join(root, "src"));
@@ -294,15 +296,6 @@ test("#451 + #310: catches contradictory {:axiom} inside a dafny-preambles inclu
         StringSplit: { include: "dafny/custom-split.dfy" },
       },
     }));
-
-    // Contradictory custom axiom in included preamble file: promises length 0 AND length >= 1.
-    writeFileSync(path.join(root, "dafny", "custom-split.dfy"), [
-      "function {:axiom} StringSplit(s: string, d: string): seq<string>",
-      "  requires |d| > 0",
-      "  ensures |StringSplit(s, d)| == 0",
-      "  ensures |StringSplit(s, d)| >= 1",
-      "",
-    ].join("\n"));
 
     const tsPath = path.join(root, "src", "parse.ts");
     writeFileSync(tsPath, [
@@ -314,25 +307,49 @@ test("#451 + #310: catches contradictory {:axiom} inside a dafny-preambles inclu
       "",
     ].join("\n"));
 
-    const badReport = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
-    assert.equal(badReport.error, undefined);
-    assert.equal(badReport.ok, false);
-    assert.equal(badReport.findings.length, 1);
-    assert.equal(badReport.findings[0].kind, "unsatisfiable-ensures");
-    assert.equal(badReport.findings[0].axiom.source, "preamble-override");
-    assert.equal(badReport.findings[0].axiom.name, "StringSplit");
-
-    // Fix the custom axiom -> passes cleanly.
+    // Case 1: {:axiom} inside a class (previously silently omitted).
     writeFileSync(path.join(root, "dafny", "custom-split.dfy"), [
-      "function {:axiom} StringSplit(s: string, d: string): seq<string>",
-      "  requires |d| > 0",
-      "  ensures |StringSplit(s, d)| >= 1",
+      "class Helper {",
+      "  static function {:axiom} Bad(): seq<string> ensures false",
+      "}",
+      "function StringSplit(s: string, d: string): seq<string> requires |d| > 0 { Helper.Bad() }",
       "",
     ].join("\n"));
 
-    const goodReport = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
-    assert.equal(goodReport.error, undefined);
-    assert.equal(goodReport.ok, true, JSON.stringify(goodReport.findings));
-    assert.equal(goodReport.axioms[0].source, "preamble-override");
+    const classReport = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(classReport.error, undefined);
+    assert.equal(classReport.ok, false);
+    assert.equal(classReport.status, "incomplete-coverage");
+    assert.equal(classReport.unprobedAxioms.length, 1);
+    assert.equal(classReport.unprobedAxioms[0].line, 2);
+
+    // Case 2: {:axiom} inside a module using a module-local type alias (never crashes resolution).
+    writeFileSync(path.join(root, "dafny", "custom-split.dfy"), [
+      "module M {",
+      "  type MyStr = string",
+      "  function {:axiom} Split(s: MyStr, d: MyStr): seq<string> requires |d| > 0 ensures false",
+      "}",
+      "function StringSplit(s: string, d: string): seq<string> requires |d| > 0 { M.Split(s, d) }",
+      "",
+    ].join("\n"));
+
+    const modReport = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(modReport.error, undefined);
+    assert.equal(modReport.ok, false);
+    assert.equal(modReport.status, "incomplete-coverage");
+    assert.equal(modReport.unprobedAxioms.length, 1);
+    assert.equal(modReport.unprobedAxioms[0].line, 3);
+
+    // Case 3: axiom-free override passes with 0 axioms and 0 unprobedAxioms.
+    writeFileSync(path.join(root, "dafny", "custom-split.dfy"), [
+      "function StringSplit(s: string, d: string): seq<string> requires |d| > 0 { [s] }",
+      "",
+    ].join("\n"));
+
+    const cleanReport = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(cleanReport.error, undefined);
+    assert.equal(cleanReport.ok, true);
+    assert.equal(cleanReport.status, "no-contradiction-found");
+    assert.deepEqual(cleanReport.unprobedAxioms, []);
   });
 });

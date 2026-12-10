@@ -3,8 +3,8 @@
  * Zero imports from LemmaScript internals — talks solely over the CLI contract.
  */
 
-export type DafnyAxiomKind = "function" | "predicate" | "lemma" | "method";
-export type DafnyAxiomSource = "extern" | "preamble" | "preamble-override";
+export type DafnyAxiomKind = "function" | "method";
+export type DafnyAxiomSource = "extern" | "preamble";
 
 export interface DafnyAxiomParam {
   readonly name: string;
@@ -17,10 +17,15 @@ export interface DafnyAxiomInfo {
   readonly source: DafnyAxiomSource;
   readonly typeParams: readonly string[];
   readonly params: readonly DafnyAxiomParam[];
-  readonly returnType: string | null;
+  readonly returnType: string;
   readonly returns: readonly DafnyAxiomParam[];
   readonly requires: readonly string[];
+}
+
+export interface UnprobedAxiom {
+  readonly line: number;
   readonly file?: string;
+  readonly preamble?: string;
 }
 
 export interface TypedInfoDafny {
@@ -30,6 +35,7 @@ export interface TypedInfoDafny {
   readonly dfyPath?: string;
   readonly verifyFlags?: readonly string[];
   readonly axioms?: readonly DafnyAxiomInfo[];
+  readonly unprobedAxioms?: readonly UnprobedAxiom[];
   readonly error?: string;
 }
 
@@ -66,6 +72,7 @@ export interface AxiomFinding {
 
 export type ReportStatus =
   | "no-contradiction-found"
+  | "incomplete-coverage"
   | "vacuous-requires"
   | "contradiction-found"
   | "error";
@@ -74,6 +81,7 @@ export interface FileCheckReport {
   readonly file: string;
   readonly targetDfy: string | null;
   readonly axioms: readonly DafnyAxiomInfo[];
+  readonly unprobedAxioms: readonly UnprobedAxiom[];
   readonly probesRun: number;
   readonly probesTimedOut: number;
   readonly status: ReportStatus;
