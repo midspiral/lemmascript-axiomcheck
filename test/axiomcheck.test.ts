@@ -221,8 +221,15 @@ test("stale .dfy.gen is rejected without --gen and regenerated under --gen", () 
     assert.equal(stale.status, "error");
     assert.match(stale.error ?? "", /Stale generated Dafny artifact/);
 
-    // With --gen: must regenerate `.dfy.gen` and catch the contradiction.
-    const refreshed = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    // With --gen alone: regenerates `.dfy.gen`, then rejects the now out-of-sync `.dfy`.
+    const staleProof = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
+    assert.equal(staleProof.ok, false);
+    assert.equal(staleProof.status, "error");
+    assert.match(staleProof.error ?? "", /is out of sync with/);
+    assert.match(staleProof.error ?? "", /lsc regen/);
+
+    // With --gen --gen-only: probes fresh `.dfy.gen` directly and catches the contradiction.
+    const refreshed = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true, genOnly: true });
     assert.equal(refreshed.error, undefined);
     assert.equal(refreshed.ok, false);
     assert.equal(refreshed.status, "contradiction-found");
@@ -494,7 +501,7 @@ test("issue #1: probes .dfy by default to resolve proof-defined helpers, and rep
     assert.match(genOnly.error ?? "", /unresolved identifier: isBlank/);
 
     // Mutate `b.ts` and regenerate `.dfy.gen` without updating `b.dfy`:
-    // stale `b.dfy` must NOT be probed; falls back to fresh `b.dfy.gen` and includes a regen hint.
+    // out-of-sync `b.dfy` fails closed immediately as `error` (no silent fallback to `.dfy.gen`).
     writeFileSync(bTs, [
       "//@ backend dafny",
       'import { isOk } from "./a";',
@@ -508,10 +515,12 @@ test("issue #1: probes .dfy by default to resolve proof-defined helpers, and rep
 
     const staleDfy = checkFile(bTs, { lscBin: LSC_BIN, autoGen: true });
     assert.equal(staleDfy.ok, false);
-    assert.equal(staleDfy.status, "not-probed");
-    assert.equal(staleDfy.targetDfy, bGen);
-    assert.match(staleDfy.error ?? "", /out of sync/);
+    assert.equal(staleDfy.status, "error");
+    assert.equal(staleDfy.targetDfy, bDfy);
+    assert.equal(staleDfy.probesRun, 0);
+    assert.match(staleDfy.error ?? "", /is out of sync with/);
     assert.match(staleDfy.error ?? "", /lsc regen/);
+    assert.match(staleDfy.error ?? "", /--gen-only/);
   });
 });
 

@@ -378,17 +378,22 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
     }
   }
 
-  // Prefer `.dfy` when it exists and contains every line of fresh `.dfy.gen` in order
-  // (so hand-written proof helpers referenced by specs resolve); otherwise probe `.dfy.gen`.
+  // Prefer `.dfy` when it exists (unless `--gen-only`); require it to contain
+  // every line of fresh `.dfy.gen` in order rather than silently falling back.
   const genText = readFileSync(genPath, "utf8");
   let targetDfy = genPath;
-  let staleDfyNote = "";
   if (!opts.genOnly && existsSync(dfyPath)) {
-    if (containsGeneratedLines(genText, readFileSync(dfyPath, "utf8"))) {
-      targetDfy = dfyPath;
-    } else {
-      staleDfyNote = `\nNote: ${dfyPath} is out of sync with ${genPath}; run \`lsc regen\` to include helpers defined in ${path.basename(dfyPath)}.`;
+    if (!containsGeneratedLines(genText, readFileSync(dfyPath, "utf8"))) {
+      return errorReport(
+        absTs,
+        `Proof file ${dfyPath} is out of sync with ${genPath}; run \`lsc regen\` or pass --gen-only`,
+        axioms,
+        unprobedAxioms,
+        dfyPath,
+        0,
+      );
     }
+    targetDfy = dfyPath;
   }
 
   // Pass registered `proof-files` (when probing `.dfy`) plus any explicit `--proof-file` args.
@@ -435,7 +440,7 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
     if (!existsSync(logPath)) {
       return errorReport(
         absTs,
-        `Dafny failed before verification (${exitLabel}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}${isResolveFailure ? staleDfyNote : ""}`,
+        `Dafny failed before verification (${exitLabel}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}`,
         axioms,
         unprobedAxioms,
         targetDfy,
@@ -449,7 +454,7 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
     if (results.size === 0) {
       return errorReport(
         absTs,
-        `Dafny produced no probe results (${exitLabel}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}${isResolveFailure ? staleDfyNote : ""}`,
+        `Dafny produced no probe results (${exitLabel}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}`,
         axioms,
         unprobedAxioms,
         targetDfy,
