@@ -168,10 +168,12 @@ function errorReport(
   targetDfy: string | null = null,
   probesRun = 0,
   status: "error" | "not-probed" = "error",
+  fallbackReason?: string,
 ): FileCheckReport {
   return {
     file,
     targetDfy,
+    ...(fallbackReason !== undefined ? { fallbackReason } : {}),
     axioms,
     unprobedAxioms,
     probesRun,
@@ -382,12 +384,12 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
   // (so hand-written proof helpers referenced by specs resolve); otherwise probe `.dfy.gen`.
   const genText = readFileSync(genPath, "utf8");
   let targetDfy = genPath;
-  let staleDfyNote = "";
+  let fallbackReason: string | undefined;
   if (!opts.genOnly && existsSync(dfyPath)) {
     if (containsGeneratedLines(genText, readFileSync(dfyPath, "utf8"))) {
       targetDfy = dfyPath;
     } else {
-      staleDfyNote = `\nNote: ${dfyPath} is out of sync with ${genPath}; run \`lsc regen\` to include helpers defined in ${path.basename(dfyPath)}.`;
+      fallbackReason = `${path.basename(dfyPath)} is out of sync with ${path.basename(genPath)}; probed ${path.basename(genPath)} instead (run \`lsc regen\` to update ${path.basename(dfyPath)})`;
     }
   }
 
@@ -424,23 +426,25 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
 
     const dafnyRes = spawnSync("dafny", dafnyArgs, { cwd: tempDir, encoding: "utf8" });
     if (dafnyRes.error) {
-      return errorReport(absTs, `Failed to run dafny: ${dafnyRes.error.message}`, axioms, unprobedAxioms, targetDfy, 0);
+      return errorReport(absTs, `Failed to run dafny: ${dafnyRes.error.message}`, axioms, unprobedAxioms, targetDfy, 0, "error", fallbackReason);
     }
 
     // Dafny exit code 2 is specifically parse/resolution/typecheck failure (`not-probed`);
     // crashes/signals (`status === null`), CLI/internal errors, and unexplained empty logs stay `error`.
     const exitLabel = dafnyRes.signal ? `signal ${dafnyRes.signal}` : `exit ${dafnyRes.status}`;
     const isResolveFailure = dafnyRes.status === 2;
+    const fallbackPrefix = isResolveFailure && fallbackReason ? `${fallbackReason}. ` : "";
 
     if (!existsSync(logPath)) {
       return errorReport(
         absTs,
-        `Dafny failed before verification (${exitLabel}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}${isResolveFailure ? staleDfyNote : ""}`,
+        `${fallbackPrefix}Dafny failed before verification (${exitLabel}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}`,
         axioms,
         unprobedAxioms,
         targetDfy,
         0,
         isResolveFailure ? "not-probed" : "error",
+        fallbackReason,
       );
     }
 
@@ -449,12 +453,13 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
     if (results.size === 0) {
       return errorReport(
         absTs,
-        `Dafny produced no probe results (${exitLabel}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}${isResolveFailure ? staleDfyNote : ""}`,
+        `${fallbackPrefix}Dafny produced no probe results (${exitLabel}): ${(dafnyRes.stdout + "\n" + dafnyRes.stderr).trim()}`,
         axioms,
         unprobedAxioms,
         targetDfy,
         0,
         isResolveFailure ? "not-probed" : "error",
+        fallbackReason,
       );
     }
 
@@ -463,6 +468,7 @@ export function checkFile(tsPath: string, opts: CheckFileOptions = {}): FileChec
     return {
       file: absTs,
       targetDfy,
+      ...(fallbackReason !== undefined ? { fallbackReason } : {}),
       axioms,
       unprobedAxioms,
       probesRun: probes.length,

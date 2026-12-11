@@ -83,6 +83,7 @@ export type ReportStatus =
 export interface FileCheckReport {
   readonly file: string;
   readonly targetDfy: string | null;
+  readonly fallbackReason?: string;
   readonly axioms: readonly DafnyAxiomInfo[];
   readonly unprobedAxioms: readonly UnprobedAxiom[];
   readonly probesRun: number;

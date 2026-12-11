@@ -221,12 +221,13 @@ test("stale .dfy.gen is rejected without --gen and regenerated under --gen", () 
     assert.equal(stale.status, "error");
     assert.match(stale.error ?? "", /Stale generated Dafny artifact/);
 
-    // With --gen: must regenerate `.dfy.gen` and catch the contradiction.
+    // With --gen: must regenerate `.dfy.gen`, note the out-of-sync `.dfy` fallback, and catch the contradiction.
     const refreshed = checkFile(tsPath, { lscBin: LSC_BIN, autoGen: true });
     assert.equal(refreshed.error, undefined);
     assert.equal(refreshed.ok, false);
     assert.equal(refreshed.status, "contradiction-found");
     assert.equal(refreshed.findings[0].kind, "unsatisfiable-ensures");
+    assert.match(refreshed.fallbackReason ?? "", /stale\.dfy is out of sync with stale\.dfy\.gen/);
   });
 });
 
@@ -510,8 +511,8 @@ test("issue #1: probes .dfy by default to resolve proof-defined helpers, and rep
     assert.equal(staleDfy.ok, false);
     assert.equal(staleDfy.status, "not-probed");
     assert.equal(staleDfy.targetDfy, bGen);
-    assert.match(staleDfy.error ?? "", /out of sync/);
-    assert.match(staleDfy.error ?? "", /lsc regen/);
+    assert.match(staleDfy.fallbackReason ?? "", /b\.dfy is out of sync with b\.dfy\.gen/);
+    assert.match(staleDfy.error ?? "", /^b\.dfy is out of sync with b\.dfy\.gen.*lsc regen/);
   });
 });
 

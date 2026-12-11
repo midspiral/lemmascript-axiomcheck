@@ -134,6 +134,9 @@ export function runCli(args: readonly string[]): void {
       } else {
         console.log(`OK ${r.file}: ${r.axioms.length} axiom(s), ${r.probesRun} probe(s) — no contradiction found${timeoutNote}${unprobedNote}`);
       }
+      if (r.fallbackReason && r.status !== "not-probed") {
+        console.error(`  note: ${r.fallbackReason}`);
+      }
     }
   }
 
